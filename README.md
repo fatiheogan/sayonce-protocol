@@ -19,6 +19,11 @@ Instructor: Prof. Dr. Hasari Çelebi
 | Fatih Emre Oğan | 230104004090 | [@fatiheogan](https://github.com/fatiheogan) |
 | Enes Ersoy | 220104004083 | [@errsoyeness](https://github.com/errsoyeness) |
 
+## Final report
+
+The final report (IEEE format, 14 pages) is in
+[docs/SayOnce_Final_Report.pdf](docs/SayOnce_Final_Report.pdf).
+
 ## Research question
 
 Can a compact, intent-based protocol that shares the context once and then sends
