@@ -19,10 +19,28 @@ Instructor: Prof. Dr. Hasari Çelebi
 | Fatih Emre Oğan | 230104004090 | [@fatiheogan](https://github.com/fatiheogan) |
 | Enes Ersoy | 220104004083 | [@errsoyeness](https://github.com/errsoyeness) |
 
-## Final report
+## Final report and presentation
 
-The final report (IEEE format, 14 pages) is in
-[docs/SayOnce_Final_Report.pdf](docs/SayOnce_Final_Report.pdf).
+- Report (IEEE format, 14 pages): [docs/SayOnce_Final_Report.pdf](docs/SayOnce_Final_Report.pdf)
+- Slides: [docs/SayOnce_Final_Presentation.pptx](docs/SayOnce_Final_Presentation.pptx)
+- Proposal: [docs/SayOnce_Project_Proposal.pdf](docs/SayOnce_Project_Proposal.pdf)
+
+## Results at a glance
+
+Real tool definitions of 12 public MCP servers as context; SayOnce compared
+with JSON-RPC over HTTP (MCP/A2A style). Details and all tables are in the report.
+
+| Question | Result |
+|---|---|
+| Bytes on the wire (50 rounds) | **27–147× fewer** than JSON-RPC and **10–29× fewer** than gzip-compressed JSON-RPC (1–100 KB context). At 100 KB: 5.67 MB → 38.5 KB. |
+| Where the gain comes from | Sending the context once (delta) gives 9–35×; binary encoding alone about 15 %, but 1.5–3× on top of delta. |
+| Tokens | 21–43× fewer tokens cross the link. The receiving model still reads the same prompt; 97 % of it is a cacheable prefix. |
+| Time, emulated links (20 rounds, 100 KB) | 2.1× faster on 4G, 3.8× on 3G, **12.3× on EDGE**. |
+| Time, real 4G (phone hotspot) | **4.1× faster** at 100 KB; no gain at 10 KB, where round trips dominate. |
+| 5G NR uplink simulated with NVIDIA Sionna | 1.2× near the tower, **5.7× for the median phone, 62× at the cell edge**. |
+| Independent checks | Kernel `tc netem` agrees with the emulator; Wireshark counts 60 kB (JSON-RPC) vs 5,028 B (SayOnce) for 5 rounds at 10 KB. |
+| Radio energy (LTE/3G model) | 40 % less on LTE with back-to-back rounds, 4–8 % with 5–15 s pauses; 49 % on EDGE with 5 s pauses. |
+| Recovery | Every injected fault was detected and repaired; a resync costs about one compressed context, resuming a dropped connection under 1 KB. |
 
 ## Research question
 
@@ -32,19 +50,27 @@ communication, compared with the JSON-based approach used today (MCP, A2A)?
 
 ## Approach
 
-- **Compact binary messages** (Protobuf / CBOR) instead of verbose JSON.
-- **Intent-based message types** with a small fixed vocabulary (REQUEST, INFORM, DELEGATE, ...).
-- **Shared context with delta updates**: context is agreed once at session start,
-  later messages carry only what changed, with RESYNC on version mismatch or loss.
+- **Compact binary messages**: length-prefixed CBOR frames with small integer
+  keys and a session dictionary, instead of verbose JSON; only large frames
+  (in practice the one HELLO) are zstd-compressed.
+- **Intent-based message types**: 8 message types and 4 intents
+  (REQUEST, INFORM, DELEGATE, CANCEL).
+- **Shared context with delta updates**: the context is agreed once at session
+  start; later messages carry only what changed and a hash of the context.
+  If the two copies ever differ, RESYNC and SNAPSHOT repair them; a dropped
+  connection resumes without re-sending the context.
 
 ### Message flow
 
 ```
-Agent A (client)                               Agent B (server)
-   | -- HELLO(dictionary, tools, ctx v0) ----------> |
-   | -- MSG(intent, ctx_v, delta) -----------------> |
-   | <------------------------------ REPLY(delta) -- |
-   | <- - - - - RESYNC (version mismatch / loss) - - |
+Agent A (client)                                        Agent B (server)
+   | -- HELLO(dictionary, full context v0) -------------------> |  once, compressed
+   | <------------------------ HELLO_ACK(session id, hash) ---- |
+   | -- MSG(intent, content, delta, hash) --------------------> |  \  every round,
+   | <---------------- REPLY(status, answer, delta, hash) ----- |  /  ~400 bytes
+   | <- - - - - - - - RESYNC (version or hash mismatch) - - - - |  only on a fault
+   | - - - - - - - - - - - SNAPSHOT(full context) - - - - - - > |
+   | -- BYE --------------------------------------------------> |
 ```
 
 ## Experiments
@@ -79,20 +105,24 @@ emulator. Method, assumptions and results:
 ### Where SayOnce sits in the stack
 
 [docs/protocol-stack.html](docs/protocol-stack.html) is an interactive page for
-the presentation: an animation of one request going down the phone's stack,
-over the 5G uplink and up the gateway's stack (SayOnce or JSON-RPC), the layers
-with what we built, measured or simulated at each, and the per-layer cost of one
-request. Download it and open it in a browser; it works offline.
+the presentation: an animation of one request going down the phone's network
+stack, over the mobile uplink and up Agent B's stack, with SayOnce or JSON-RPC;
+the layers, with what we built and what we used as is; and the same request on
+emulated EDGE, real 4G and emulated 4G. SayOnce changes only the top layer.
+Download it and open it in a browser.
 
 ## Repository layout
 
 ```
-src/sayonce/     protocol library (codec, messages, context, transport, session, agents)
-examples/        runnable demos
-tests/           unit tests
-benchmarks/      benchmark harness and baselines
-sionna_nr/       5G NR uplink simulation with NVIDIA Sionna (PHY + SYS) feeding the emulator
-docs/            proposal, protocol spec (docs/protocol.md), report
+src/sayonce/         protocol library (codec, messages, context, transport, session, agents)
+src/sayonce/bench/   benchmark harness, baselines, network emulator, faults, energy model
+benchmarks/          how to run the benchmarks and what each one measures (README)
+results/             CSVs, tables and figures of every experiment
+sionna_nr/           5G NR uplink simulation with NVIDIA Sionna (PHY + SYS) feeding the emulator
+scripts/, docker/    kernel tc netem, packet capture, MCP tool capture
+examples/            runnable demos (demo.py, live.py)
+tests/               unit tests
+docs/                report, slides, proposal, protocol spec, discussion, Sionna method
 ```
 
 ## Getting started

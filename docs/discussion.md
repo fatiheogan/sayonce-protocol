@@ -1,9 +1,11 @@
 # Discussion: positioning, related work, security and limitations
 
-Draft text for the report's related-work, discussion and limitations
-sections. Numbers come from `results/final_mcp/` (real MCP tool
-definitions), `results/real/` (kernel netem) and
-`results/final_mcp/energy/` (radio energy model).
+Background notes for the related-work, discussion and limitations sections
+of the final report ([SayOnce_Final_Report.pdf](SayOnce_Final_Report.pdf),
+Sections II, XI and XII). Numbers come from `results/final_mcp/` (real MCP
+tool definitions), `results/real/` (kernel netem, real 4G, packet capture),
+`results/final_mcp/energy/` (radio energy model) and `results/sionna_nr/`
+(5G NR uplink simulated with NVIDIA Sionna).
 
 ## 1. Which link actually re-sends the context
 
@@ -108,8 +110,15 @@ SayOnce as implemented has **no authentication or encryption**
   emulator. Kernel `tc netem` (Docker Desktop on macOS, 1500-byte MTU, 3
   repeats) agrees for SayOnce within 1-18%, and shows a larger JSON-RPC
   penalty under loss (100 ms / 2% / 100 KB: 8.3 s emulated vs 24.3 s kernel),
-  so the emulated latency gains are conservative. A real two-computer 4G
-  measurement is still to be done (`docs/real-network.md`, section 2).
+  so the emulated latency gains are conservative. The real two-computer 4G
+  measurement (`docs/real-network.md`, section 2) is one phone, one operator,
+  one location and one afternoon, through a Tailscale tunnel: SayOnce was
+  4.1x faster at 100 KB and no faster at 10 KB.
+* **Simulated 5G NR.** One sector without inter-cell interference
+  (optimistic at the cell edge), no MCS 0-2, uplink MIMO or LTE fallback
+  (pessimistic), two simulated receive antennas plus array gain, and a
+  constant delay: scheduling jitter and a moving phone are not modelled
+  (`docs/sionna-5g.md`).
 * **Energy model.** Radio energy is computed from measured bytes and times
   with LTE/3G state-machine parameters from Huang et al. (MobiSys 2012), not
   measured with a power meter; 5G NR has different (and network-configured)
@@ -142,3 +151,5 @@ SayOnce as implemented has **no authentication or encryption**
   A. Prado, "BREACH: Reviving the CRIME attack", Black Hat USA 2013.
 * J. Huang et al., "A Close Examination of Performance and Power
   Characteristics of 4G LTE Networks", ACM MobiSys 2012.
+* J. Hoydis et al., "Sionna: An Open-Source Library for Next-Generation
+  Physical Layer Research", arXiv:2203.11854, 2022. Software: Sionna 2.2.

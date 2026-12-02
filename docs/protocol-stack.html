@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SayOnce in the Protocol Stack</title>
+<title>SayOnce: one request from Agent A to Agent B</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -18,8 +18,7 @@
   --ink: #f5f3ee;
   --muted: #a3acbf;
   --built: #6e93f0;      /* designed and implemented by us */
-  --used: #8a93a6;       /* used as is, measured over */
-  --sim: #f08a4b;        /* simulated with NVIDIA Sionna */
+  --used: #8a93a6;       /* used as is */
   --display: "Space Grotesk", "Helvetica Neue", Arial, sans-serif;
   --body: "Inter", "Helvetica Neue", Arial, sans-serif;
   color-scheme: dark;
@@ -53,8 +52,6 @@ main { display: grid; grid-template-columns: minmax(300px, 1.05fr) minmax(320px,
 .name { font-family: var(--display); font-size: clamp(17px, 1.5vw, 21px); font-weight: 700; }
 .what { font-size: 14px; color: var(--muted); margin-top: 2px; }
 .tag { font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; color: var(--bg); background: var(--c); white-space: nowrap; }
-.bracket { display: grid; grid-template-columns: 74px 1fr; gap: 14px; font-size: 13px; color: var(--muted); padding: 2px 16px; }
-.bracket em { font-style: normal; color: var(--sim); }
 
 .detail { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px 24px; align-self: start; position: sticky; top: 16px; }
 .detail .kicker { font-size: 13px; font-weight: 600; color: var(--c); text-transform: uppercase; letter-spacing: .06em; }
@@ -116,20 +113,19 @@ footer { margin-top: 22px; font-size: 13px; color: var(--muted); }
 <body>
 <div class="top">
   <div>
-    <h1>Where SayOnce sits in the protocol stack</h1>
-    <p class="sub">SayOnce is an application-layer protocol. Everything below it is used as it is, and we measured over it or simulated it. Click a layer.</p>
+    <h1>One request from Agent A to Agent B</h1>
+    <p class="sub">SayOnce only changes the top of the network stack: how the two agents talk. Everything below it is used as it is. Click a layer to see what happens there.</p>
   </div>
   <div class="legend" aria-label="Legend">
-    <span><i class="dot" style="background:var(--built)"></i>Designed and built by us</span>
-    <span><i class="dot" style="background:var(--used)"></i>Used as is, measured over</span>
-    <span><i class="dot" style="background:var(--sim)"></i>Simulated with NVIDIA Sionna</span>
+    <span><i class="dot" style="background:var(--built)"></i>Built by us</span>
+    <span><i class="dot" style="background:var(--used)"></i>Used as is</span>
   </div>
 </div>
 
 
 <section class="anim" aria-labelledby="anim-title">
   <div class="anim-head">
-    <h3 id="anim-title">Watch one request travel through the stack</h3>
+    <h3 id="anim-title">Watch one request travel from Agent A to Agent B</h3>
     <div class="controls">
       <div class="seg" role="group" aria-label="Protocol" id="anim-mode">
         <button type="button" data-m="say" aria-pressed="true">SayOnce</button>
@@ -139,7 +135,7 @@ footer { margin-top: 22px; font-size: 13px; color: var(--muted); }
       <button class="btn" type="button" id="anim-step">Next step</button>
     </div>
   </div>
-  <div class="svgwrap"><svg id="anim-svg" viewBox="0 0 1200 490" role="img" aria-label="A request goes down the phone's protocol stack, over the 5G radio link, and up the gateway's stack; SayOnce works at layer 7"></svg></div>
+  <div class="svgwrap"><svg id="anim-svg" viewBox="0 0 1200 490" role="img" aria-label="A request goes down the phone's network stack, over the mobile network, and up Agent B's stack; SayOnce works at the top layer"></svg></div>
   <div class="cap" id="anim-cap" aria-live="polite"><span class="step"></span><span class="txt"></span></div>
   <div class="progress" id="anim-progress" aria-hidden="true"></div>
 </section>
@@ -153,10 +149,10 @@ footer { margin-top: 22px; font-size: 13px; color: var(--muted); }
 
 <section class="trace" aria-labelledby="trace-title">
   <div class="trace-head">
-    <h3 id="trace-title">One request on its way down: round 3, 10 KB context</h3>
-    <div class="seg" role="group" aria-label="Phone position in the 5G cell" id="profiles"></div>
+    <h3 id="trace-title">The same request on three networks: round 3, 10 KB notebook</h3>
+    <div class="seg" role="group" aria-label="Network" id="profiles"></div>
   </div>
-  <div class="colhead"><span></span><span><b>JSON-RPC over HTTP</b> (MCP / A2A style)</span><span><b>SayOnce</b></span></div>
+  <div class="colhead"><span></span><span><b>JSON-RPC</b> (today)</span><span><b>SayOnce</b></span></div>
   <div class="rows" id="rows"></div>
   <div class="e2e" id="e2e"></div>
 </section>
@@ -165,67 +161,55 @@ footer { margin-top: 22px; font-size: 13px; color: var(--muted); }
 
 <script>
 const LAYERS = [
-  { id: "agent", n: "", osi: "above L7", name: "AI agents", what: "LLM + agent logic, the shared context", role: "used", tag: "mock LLM",
-    kicker: "Above the protocol", title: "The agents and their context",
-    text: "Two agents work on a multi-round task. Their shared context is the system prompt, the tool definitions, the history and some variables: 1 to 100 KB in our workload, built from the real tool definitions of 12 public MCP servers.",
-    bullets: ["The receiving model still reads the full prompt every round, so LLM input tokens do not change.", "SayOnce keeps the prompt prefix stable: 97 % of the input tokens can be served by a provider prompt cache."],
-    stats: [["1–100 KB", "context per conversation"], ["97 %", "of LLM input is a cacheable prefix"]],
-    where: "mock LLM in <code>src/sayonce/agents.py</code>" },
-  { id: "app", n: "7", osi: "L7", name: "Application protocol", what: "SayOnce instead of JSON-RPC / HTTP", role: "built",
-    kicker: "Our contribution", title: "SayOnce: say the context once, then send only changes",
-    text: "Today MCP and A2A send JSON-RPC over HTTP, and a stateless receiver gets the whole context again every round. SayOnce sends it once in HELLO and then only deltas, checked by a hash.",
-    bullets: ["Length-prefixed CBOR frames, 8 message types, 4 intents", "Shared versioned context, hash-checked deltas, RESYNC and session resume", "zstd for large frames (the HELLO)"],
-    stats: [["27–147×", "fewer bytes than JSON-RPC after 50 rounds"], ["10–29×", "fewer than gzip-compressed JSON-RPC"], ["60 kB → 5 kB", "Wireshark, 5 rounds at 10 KB"]],
-    where: "<code>src/sayonce/</code>, specification in <code>docs/protocol.md</code>" },
-  { id: "tcp", n: "4", osi: "L4", name: "Transport", what: "TCP (TLS 1.3 in a deployment)", role: "used",
-    kicker: "Used as is", title: "TCP: loss turns into delay",
-    text: "SayOnce runs over any reliable byte stream. TCP retransmits lost segments, so packet loss shows up as extra time. Large JSON-RPC requests span many segments and suffer most.",
-    bullets: ["In-process emulator: rate, delay, loss per segment", "Linux kernel tc netem (MTU 1500): confirms the emulator, which is conservative", "Real 4G between two computers over a phone hotspot"],
-    stats: [["4.1×", "faster on real 4G, 100 KB context"], ["12.3×", "faster on emulated EDGE, 100 KB"]],
-    where: "<code>src/sayonce/bench/netem.py</code>, <code>scripts/netem_docker.sh</code>" },
-  { id: "ip", n: "3", osi: "L3", name: "Network", what: "IP (WireGuard tunnel in the real 4G test)", role: "used",
+  { id: "agent", n: "", osi: "", name: "The two agents", what: "Agent A on the phone, Agent B in the data centre", role: "used", tag: "mock model",
+    kicker: "Above the network", title: "Agent A and Agent B share one notebook",
+    text: "The notebook is everything both agents need to know: the system prompt, the tool list, the history and a few variables. In our tests it is 1 to 100 KB, built from the tool lists of 12 real MCP servers.",
+    bullets: ["The model behind Agent B still reads the whole prompt every round, so model tokens stay the same.", "But the prompt now starts the same way every time, so 97 % of it can come from a prompt cache."],
+    stats: [["1–100 KB", "notebook per conversation"], ["97 %", "of the prompt can be cached"]] },
+  { id: "app", n: "7", osi: "", name: "How the agents talk", what: "SayOnce instead of JSON-RPC over HTTP", role: "built",
+    kicker: "Our contribution", title: "SayOnce: say the notebook once, then send only changes",
+    text: "Today Agent A sends the whole notebook in every request. With SayOnce it sends the notebook once, in a HELLO, and after that only what changed, together with a fingerprint that proves both copies still match.",
+    bullets: ["Small binary messages: 8 message types, 4 intents", "If the two copies ever differ, they repair themselves", "Only the one big HELLO is compressed"],
+    stats: [["27–147×", "fewer bytes than JSON-RPC after 50 rounds"], ["10–29×", "fewer than compressed JSON-RPC"], ["12×", "fewer bytes in our packet capture (5 rounds, 10 KB)"]] },
+  { id: "tcp", n: "4", osi: "", name: "Reliable delivery", what: "TCP", role: "used",
+    kicker: "Used as is", title: "TCP: a lost packet means waiting",
+    text: "TCP sends lost packets again, so packet loss shows up as extra waiting. A big JSON-RPC request is spread over many packets, so it is the one that waits most.",
+    bullets: ["Tested on our own emulator, on the Linux kernel's emulator and on real 4G"],
+    stats: [["4.1×", "faster on real 4G, 100 KB notebook"], ["12.3×", "faster on emulated EDGE, 100 KB"]] },
+  { id: "ip", n: "3", osi: "", name: "Addressing", what: "IP", role: "used",
     kicker: "Used as is", title: "IP: nothing to change here",
-    text: "SayOnce needs no change below the application layer. In the real 4G test both computers were behind NAT, so Tailscale (WireGuard) connected them; its tunnel header is the same for every system.",
-    bullets: ["Median RTT 92.5 ms over the 4G hotspot", "Packet capture on the loopback interface with tshark / Wireshark"],
-    stats: [["92.5 ms", "median RTT, real 4G"], ["28 vs 34", "packets, JSON-RPC vs SayOnce (5 rounds)"]],
-    where: "<code>docs/real-network.md</code>" },
-  { id: "l2", n: "2", osi: "L2", name: "5G NR link layer", what: "PDCP / RLC / MAC with HARQ, TDD scheduling", role: "sim",
-    kicker: "Modelled from Sionna results", title: "HARQ hides radio errors from TCP",
-    text: "A failed transport block is retransmitted by HARQ up to 4 times before TCP notices. With link adaptation at a 10 % block error target, TCP sees almost no loss: errors become a little extra delay.",
-    bullets: ["Residual loss = TBLER⁴, at most 10⁻⁴", "One-way delay 21–22 ms: core 20 ms + uplink slot wait + HARQ", "TDD pattern DDDSU: one uplink slot in five"],
-    stats: [["≤ 10⁻⁴", "loss left for TCP"], ["~21 ms", "one-way delay of the 5G links"]],
-    where: "<code>sionna_nr/mapping.py</code>" },
-  { id: "phy", n: "1", osi: "L1", name: "5G NR physical layer", what: "PUSCH: LDPC, QPSK–64QAM, OFDM, 3GPP channels", role: "sim",
-    kicker: "Simulated with NVIDIA Sionna", title: "Sionna PHY + SYS: how fast can a phone send?",
-    text: "Sionna PHY sends complete 5G NR uplink slots through a 3GPP TDL-C channel and counts failed transport blocks for 9 MCS values. Sionna SYS drops 2000 phones in a 3GPP UMa cell (n78, 3.5 GHz, 100 MHz) with path loss, uplink power control and link adaptation.",
-    bullets: ["10 % TBLER at −0.2 dB (MCS 3, QPSK) up to 18.2 dB (MCS 24, 64QAM)", "80 % of phones indoors, 23 dBm transmit power", "Cell edge, median and good phone (percentiles of served phones; 11.9 % in outage) become three link profiles"],
-    stats: [["3.3", "Mbit/s uplink, median served phone"], ["0.06", "Mbit/s, 10th percentile of served phones"], ["76", "Mbit/s, 90th percentile of served phones"]],
-    where: "<code>sionna_nr/link_level.py</code>, <code>sionna_nr/system_level.py</code>" },
+    text: "SayOnce needs no change below the top layer. In the real 4G test both laptops sat behind routers, so an internet tunnel connected them. The tunnel costs the same for every protocol.",
+    bullets: ["Round trip on real 4G: 92.5 ms (median)"],
+    stats: [["92.5 ms", "round trip on real 4G"], ["28 vs 34", "packets, JSON-RPC vs SayOnce (5 rounds)"]] },
+  { id: "l2", n: "2", osi: "", name: "Mobile link", what: "4G / 5G: scheduling and retries", role: "used",
+    kicker: "Used as is", title: "The mobile link: a narrow way up",
+    text: "This is where the phone shares the cell with everyone else. Uploading is the slow direction, and that is exactly the direction in which Agent A sends the notebook.",
+    bullets: ["We tested with emulated 4G, 3G and EDGE links and a real 4G link"],
+    stats: [["20 / 2 / 0.2", "Mbit/s upload: emulated 4G, 3G, EDGE"], ["0.7–1.3", "Mbit/s upload measured on real 4G"]] },
+  { id: "phy", n: "1", osi: "", name: "Radio", what: "the signal on air", role: "used",
+    kicker: "Used as is", title: "The radio: every byte costs airtime and battery",
+    text: "The phone turns every byte into a radio signal. More bytes mean more time on air, and the radio stays in a high-power state while it sends.",
+    bullets: ["Fewer bytes on the slow hop means less waiting and less radio energy"],
+    stats: [["40 %", "less radio energy, LTE, rounds back to back"], ["49 %", "less on EDGE with 5 s pauses"]] },
 ];
-const COLORS = { built: "var(--built)", used: "var(--used)", sim: "var(--sim)" };
-const TAGS = { built: "built by us", used: "measured over", sim: "Sionna" };
+const COLORS = { built: "var(--built)", used: "var(--used)" };
+const TAGS = { built: "built by us", used: "used as is" };
 
 // One request of round 3 at 10 KB context (Wireshark capture): JSON-RPC 11,492 B, SayOnce about 150 B.
 const REQ = { json: 11492, say: 150 };
 const PROFILES = {
-  edge:   { label: "Cell edge (10th pct. of served)", mbps: 0.0585, e2e: { json: 298.684, say: 4.8216 } },
-  median: { label: "Median phone",          mbps: 3.3419, e2e: { json: 6.230, say: 1.1017 } },
-  good:   { label: "Good phone (90th pct.)", mbps: 76.1177, e2e: { json: 1.256, say: 1.0375 } },
+  edge:   { label: "Emulated EDGE", mbps: 0.2,  rate: "0.2 Mbit/s",  e2e: { json: 96.1, say: 7.82 } },
+  median: { label: "Real 4G",       mbps: 1.0,  rate: "~1 Mbit/s",   e2e: { json: 15.6, say: 3.8 } },
+  good:   { label: "Emulated 4G",   mbps: 20,   rate: "20 Mbit/s",   e2e: { json: 3.14, say: 1.49 } },
 };
 let current = "app", profile = "edge";
 
 const stack = document.getElementById("stack");
 LAYERS.forEach((L, i) => {
-  if (L.id === "l2") {
-    const b = document.createElement("div");
-    b.className = "bracket";
-    b.innerHTML = "<span></span><span>Below IP the network emulator stands in for the link. Its rate, delay and loss come from <em>the Sionna simulation</em>:</span>";
-    stack.appendChild(b);
-  }
   const btn = document.createElement("button");
   btn.className = "layer"; btn.type = "button"; btn.id = "layer-" + L.id;
   btn.style.setProperty("--c", COLORS[L.role]);
-  btn.innerHTML = `<span class="num">${L.osi}<b>${L.n ? "Layer " + L.n : "App"}</b></span>
+  btn.innerHTML = `<span class="num">${L.osi}<b>${L.n ? "Layer " + L.n : "Agents"}</b></span>
     <span><span class="name">${L.name}</span><div class="what">${L.what}</div></span>
     <span class="tag">${L.tag || TAGS[L.role]}</span>`;
   btn.addEventListener("click", () => select(L.id));
@@ -241,7 +225,7 @@ function select(id) {
   d.innerHTML = `<div class="kicker">${L.kicker}</div><h2>${L.title}</h2><p>${L.text}</p>
     <ul>${L.bullets.map(b => `<li>${b}</li>`).join("")}</ul>
     <div class="stats">${L.stats.map(s => `<div class="stat"><div class="v">${s[0]}</div><div class="l">${s[1]}</div></div>`).join("")}</div>
-    <div class="where">In the repository: ${L.where}</div>`;
+    `;
 }
 
 function fmtBytes(b) { return b >= 1000 ? (b / 1000).toFixed(1) + " KB" : b + " B"; }
@@ -252,9 +236,9 @@ function renderTrace() {
   const seg = n => Math.ceil(n / 1460);
   const air = n => n * 8 / (P.mbps * 1e6);
   const rows = [
-    ["App message", "bytes the protocol sends", REQ.json, REQ.say, fmtBytes, "var(--built)"],
-    ["TCP segments", "1460-byte segments", seg(REQ.json), seg(REQ.say), v => v + (v === 1 ? " segment" : " segments"), "var(--used)"],
-    ["5G uplink airtime", `at ${P.mbps < 1 ? (P.mbps * 1000).toFixed(1) + " kbit/s" : P.mbps.toFixed(1) + " Mbit/s"} (Sionna)`, air(REQ.json), air(REQ.say), fmtTime, "var(--sim)"],
+    ["Message", "bytes Agent A sends", REQ.json, REQ.say, fmtBytes, "var(--built)"],
+    ["TCP packets", "up to 1,460 bytes each", seg(REQ.json), seg(REQ.say), v => v + (v === 1 ? " packet" : " packets"), "var(--used)"],
+    ["Time to upload", `at ${P.rate}`, air(REQ.json), air(REQ.say), fmtTime, "var(--muted)"],
   ];
   document.getElementById("rows").innerHTML = rows.map(([lab, sub, a, b, f, c]) => {
     const m = Math.max(a, b);
@@ -264,8 +248,8 @@ function renderTrace() {
   }).join("");
   const e = P.e2e;
   document.getElementById("e2e").innerHTML =
-    `<span>Whole conversation, 20 rounds, 100 KB context, ${P.label.toLowerCase()}:</span>
-     <span>JSON-RPC <strong>${e.json < 10 ? e.json.toFixed(2) : e.json.toFixed(0)} s</strong></span>
+    `<span>Whole conversation (20 rounds, 100 KB notebook), ${P.label}:</span>
+     <span>JSON-RPC <strong>${e.json < 10 ? e.json.toFixed(2) : e.json.toFixed(1)} s</strong></span>
      <span>SayOnce <strong>${e.say.toFixed(2)} s</strong></span>
      <span><strong class="x">${(e.json / e.say).toFixed(1)}×</strong> faster</span>`;
   document.querySelectorAll("#profiles button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.p === profile)));
@@ -287,66 +271,66 @@ renderTrace();
   const svg = document.getElementById("anim-svg");
   const NS = "http://www.w3.org/2000/svg";
   const ROWS = [
-    ["Agent", "LLM + agent logic", "used"],
-    ["L7  Application", "SayOnce works here", "built"],
-    ["L4  Transport", "TCP", "used"],
-    ["L3  Network", "IP", "used"],
-    ["L2  5G NR MAC / RLC", "HARQ, scheduling", "sim"],
-    ["L1  5G NR PHY", "PUSCH: LDPC, QAM, OFDM", "sim"],
+    ["The agents", "Agent A / Agent B", "used"],
+    ["Layer 7 · how agents talk", "SayOnce works here", "built"],
+    ["Layer 4 · reliable delivery", "TCP", "used"],
+    ["Layer 3 · addressing", "IP", "used"],
+    ["Layer 2 · mobile link", "scheduling and retries", "used"],
+    ["Layer 1 · radio", "the signal on air", "used"],
   ];
-  const C = { built: "#6e93f0", used: "#8a93a6", sim: "#f08a4b", ink: "#f5f3ee", muted: "#a3acbf", line: "#2a3754", band: "#141e33" };
+  const C = { built: "#6e93f0", used: "#8a93a6", air: "#c9cfdc", ink: "#f5f3ee", muted: "#a3acbf", line: "#2a3754", band: "#141e33" };
   const rowY = i => 58 + i * 58;            // top of row i
   const rowC = i => rowY(i) + 24;           // centre of row i
   const LANE = { A: [40, 400], B: [800, 1160] };
   const X = { A: 220, B: 980 };
   const RADIO_Y = 446;
   const MODE = {
-    say:  { payW: 58,  label: "MSG Δ", bytes: "150 B", segs: 1, air: "20.5 ms", travel: 1500 },
-    json: { payW: 200, label: "POST /mcp · full context", bytes: "11.5 KB", segs: 8, air: "1.57 s", travel: 4200 },
+    say:  { payW: 58,  label: "change", bytes: "150 B", segs: 1, air: "6 ms", travel: 1500 },
+    json: { payW: 200, label: "full notebook", bytes: "11.5 KB", segs: 8, air: "0.46 s", travel: 4200 },
   };
-  const HDR = [["TCP", C.used], ["IP", C.used], ["MAC", C.sim]];
+  const HDR = [["TCP", C.used], ["IP", C.used], ["4G", C.used]];
 
   const STEPS = [
     { side: "A", row: 0, h: 0, t: "Agent A",
-      say: "Agent A on the phone has its next request. Since the last round, only one shared variable changed.",
-      json: "Agent A on the phone has its next request. Since the last round, only one shared variable changed." },
+      say: "Agent A on the phone has its next request. Since the last round, only one line of the notebook changed.",
+      json: "Agent A on the phone has its next request. Since the last round, only one line of the notebook changed." },
     { side: "A", row: 1, h: 0, t: "Layer 7",
-      say: "SayOnce sends only the change: a MSG frame with the intent, the new step, a delta and the context hash. 150 bytes.",
-      json: "JSON-RPC over HTTP sends the whole context again: system prompt, every tool definition, the history. 11.5 KB." },
+      say: "SayOnce sends only the change, plus a fingerprint of the notebook: 150 bytes.",
+      json: "JSON-RPC sends the whole notebook again: system prompt, every tool, the history. 11.5 KB." },
     { side: "A", row: 2, h: 1, t: "Layer 4",
-      say: "TCP adds its header. The frame fits in one segment.",
-      json: "TCP adds its header and needs 8 segments of 1,460 bytes for this request." },
+      say: "TCP adds its header. The message fits in one packet.",
+      json: "TCP adds its header and needs 8 packets for this one request." },
     { side: "A", row: 3, h: 2, t: "Layer 3",
-      say: "IP adds the addresses. Nothing below layer 7 knows about SayOnce: no change is needed there.",
-      json: "IP adds the addresses, once per segment." },
+      say: "IP adds the addresses. Nothing below the top layer knows about SayOnce.",
+      json: "IP adds the addresses to every packet." },
     { side: "A", row: 4, h: 3, t: "Layer 2",
-      say: "5G NR MAC schedules the bytes into an uplink slot; HARQ retransmits a failed block up to 4 times (Sionna: residual loss ≤ 10⁻⁴).",
-      json: "5G NR MAC schedules every segment into uplink slots; HARQ retransmits failed blocks up to 4 times." },
+      say: "The mobile link waits for an upload slot and sends the bytes.",
+      json: "The mobile link has to find upload slots for every one of the 8 packets." },
     { side: "A", row: 5, h: 3, phy: true, t: "Layer 1",
-      say: "The physical layer codes and modulates it into a PUSCH slot (LDPC, QPSK to 64QAM, OFDM): the part we simulated with Sionna.",
-      json: "The physical layer codes and modulates all of it into PUSCH slots: the part we simulated with Sionna." },
+      say: "The radio turns the bytes into a signal. Every byte costs airtime and battery.",
+      json: "The radio turns all 11.5 KB into a signal. Every byte costs airtime and battery." },
     { side: "A", row: "radio", h: 3, phy: true, t: "Radio",
-      say: "Over the air to the base station, then through the core network to the gateway.",
-      json: "Over the air to the base station, then through the core network to the gateway." },
+      say: "Over the air to the tower, then through the operator's network to Agent B.",
+      json: "Over the air to the tower, then through the operator's network to Agent B." },
     { travel: true, t: "Uplink",
-      say: "At the cell edge (58.5 kbit/s uplink, Sionna) one SayOnce request takes 20.5 ms on air.",
-      json: "At the cell edge (58.5 kbit/s uplink, Sionna) the 8 segments take 1.57 s on air: every round." },
-    { side: "B", row: "radio", h: 3, phy: true, t: "Base station",
-      say: "The base station receives the slot and checks the transport block CRC.",
-      json: "The base station receives the slots and checks every transport block CRC." },
+      say: "On our emulated EDGE link (0.2 Mbit/s), the SayOnce request takes 6 ms to upload.",
+      json: "On our emulated EDGE link (0.2 Mbit/s), the 8 packets take 0.46 s to upload, and this happens every round." },
+    { side: "B", row: "radio", h: 3, phy: true, t: "Tower",
+      say: "The tower receives the signal and checks it for errors.",
+      json: "The tower receives the signals and checks every block for errors." },
     { side: "B", row: 5, h: 3, phy: true, t: "Layer 1",
-      say: "Demodulated and LDPC-decoded.", json: "Demodulated and LDPC-decoded." },
+      say: "The signal is turned back into bytes.", json: "The signals are turned back into bytes." },
     { side: "B", row: 4, h: 2, t: "Layer 2",
-      say: "CRC passes; HARQ and RLC deliver the bytes in order.", json: "CRC passes; HARQ and RLC deliver the bytes in order." },
+      say: "The mobile network hands over the bytes in order.", json: "The mobile network hands over the bytes in order." },
     { side: "B", row: 3, h: 1, t: "Layer 3", say: "IP header removed.", json: "IP headers removed." },
     { side: "B", row: 2, h: 0, t: "Layer 4",
-      say: "TCP hands the frame to the application.", json: "TCP reassembles 8 segments into one request." },
+      say: "TCP hands the message to Agent B.", json: "TCP puts the 8 packets back together." },
     { side: "B", row: 1, h: 0, t: "Layer 7", check: true,
-      say: "SayOnce applies the delta to its copy of the context and checks the hash: both copies match, version n+1. ✓",
-      json: "The server parses the whole context again. Nothing checks that both sides still agree." },
+      say: "Agent B applies the change to its own notebook and checks the fingerprint: both copies match. ✓",
+      json: "Agent B reads the whole notebook again. Nothing checks that both sides still agree." },
     { side: "B", row: 0, h: 0, t: "Agent B",
-      say: "Agent B reads the same full prompt as with JSON-RPC. Only the link carried 77 times fewer bytes.",
-      json: "Agent B reads the full prompt. Next round, the whole context crosses the link again." },
+      say: "Agent B's model reads the same full prompt as with JSON-RPC. Only the link carried 77 times fewer bytes.",
+      json: "Agent B's model reads the full prompt. Next round, the whole notebook crosses the link again." },
   ];
 
   // static drawing
@@ -354,7 +338,7 @@ renderTrace();
   const bg = el("g"), dyn = el("g");
   svg.append(bg, dyn);
   bg.append(el("text", { x: 220, y: 34, "text-anchor": "middle", fill: C.ink, "font-size": 17, "font-weight": 600 }, "Phone · Agent A"));
-  bg.append(el("text", { x: 980, y: 34, "text-anchor": "middle", fill: C.ink, "font-size": 17, "font-weight": 600 }, "Gateway · Agent B"));
+  bg.append(el("text", { x: 980, y: 34, "text-anchor": "middle", fill: C.ink, "font-size": 17, "font-weight": 600 }, "Data centre · Agent B"));
   bg.append(el("text", { x: 600, y: 34, "text-anchor": "middle", fill: C.muted, "font-size": 14 }, "layer"));
   const bands = [];
   ROWS.forEach((r, i) => {
@@ -373,12 +357,12 @@ renderTrace();
   // radio + core band
   bg.append(el("rect", { x: 40, y: RADIO_Y - 22, width: 1120, height: 44, rx: 22, fill: C.band, stroke: C.line }));
   const radioBand = bg.lastChild;
-  bg.append(el("text", { x: 600, y: RADIO_Y + 5, "text-anchor": "middle", fill: C.muted, "font-size": 13 }, "5G NR uplink  →  base station  →  core network  →  gateway"));
+  bg.append(el("text", { x: 600, y: RADIO_Y + 5, "text-anchor": "middle", fill: C.muted, "font-size": 13 }, "mobile upload  →  tower  →  operator network  →  Agent B"));
   // antenna icon
-  const ant = el("g", { stroke: C.sim, "stroke-width": 2, fill: "none" });
+  const ant = el("g", { stroke: C.air, "stroke-width": 2, fill: "none" });
   ant.append(el("path", { d: "M330 474 L340 440 L350 474 M334 460 L346 460" }), el("path", { d: "M326 438 a14 14 0 0 1 28 0 M320 434 a20 20 0 0 1 40 0" }));
   bg.append(ant);
-  for (let i = 0; i < 2; i++) bg.append(el("line", { x1: X.A, x2: X.A, y1: rowY(5) + 48, y2: RADIO_Y - 22, stroke: C.line, "stroke-dasharray": "3 4" }));
+  bg.append(el("line", { x1: X.A, x2: X.A, y1: rowY(5) + 48, y2: RADIO_Y - 22, stroke: C.line, "stroke-dasharray": "3 4" }));
   bg.append(el("line", { x1: X.B, x2: X.B, y1: rowY(5) + 48, y2: RADIO_Y - 22, stroke: C.line, "stroke-dasharray": "3 4" }));
 
   let mode = "say", idx = 1, t0 = performance.now(), playing = true, prev = null;
@@ -400,11 +384,11 @@ renderTrace();
       g.append(el("text", { x: cx + (hw - 2) / 2, y: y + 4, "text-anchor": "middle", fill: "#10192b", "font-size": 11, "font-weight": 700 }, lab));
       cx += hw;
     }
-    g.append(el("rect", { x: cx, y: y - H / 2, width: M.payW, height: H, rx: 4, fill: C.built, stroke: phy ? C.sim : "none", "stroke-width": phy ? 3 : 0 }));
+    g.append(el("rect", { x: cx, y: y - H / 2, width: M.payW, height: H, rx: 4, fill: C.built, stroke: phy ? C.air : "none", "stroke-width": phy ? 3 : 0 }));
     if (M.payW > 80) g.append(el("text", { x: cx + M.payW / 2, y: y + 4, "text-anchor": "middle", fill: "#10192b", "font-size": 12, "font-weight": 700 }, M.label));
     else g.append(el("text", { x: cx + M.payW / 2, y: y + 4, "text-anchor": "middle", fill: "#10192b", "font-size": 12, "font-weight": 700 }, M.label));
     g.append(el("text", { x: x, y: y - H / 2 - 6, "text-anchor": "middle", fill: C.ink, "font-size": 12.5, "font-weight": 600 },
-      M.bytes + (h >= 1 && M.segs > 1 ? `  ·  ${M.segs} segments` : "")));
+      M.bytes + (h >= 1 && M.segs > 1 ? `  ·  ${M.segs} packets` : "")));
     if (check) g.append(el("text", { x: x + W / 2 + 16, y: y + 6, fill: mode === "say" ? "#7fd18b" : C.muted, "font-size": 18, "font-weight": 700 }, mode === "say" ? "hash ✓" : "?"));
     return g;
   }
@@ -418,14 +402,14 @@ renderTrace();
     if (s.travel) {
       const M = MODE[mode];
       const dur = M.travel, gap = M.segs > 1 ? dur * 0.55 / (M.segs - 1) : 0, one = dur - gap * (M.segs - 1);
-      radioBand.setAttribute("stroke", C.sim);
+      radioBand.setAttribute("stroke", C.air);
       for (let k = 0; k < M.segs; k++) {
         const u = Math.min(1, Math.max(0, (el_ - k * gap) / one));
         const x = X.A + (X.B - X.A) * u;
-        dyn.append(el("rect", { x: x - 13, y: RADIO_Y - 9, width: 26, height: 18, rx: 4, fill: C.sim, opacity: u >= 1 ? 0.35 : 1 }));
+        dyn.append(el("rect", { x: x - 13, y: RADIO_Y - 9, width: 26, height: 18, rx: 4, fill: C.air, opacity: u >= 1 ? 0.35 : 1 }));
       }
-      dyn.append(el("text", { x: 600, y: RADIO_Y - 30, "text-anchor": "middle", fill: C.sim, "font-size": 14, "font-weight": 600 },
-        `cell edge, 58.5 kbit/s: ${M.air} on air`));
+      dyn.append(el("text", { x: 600, y: RADIO_Y - 30, "text-anchor": "middle", fill: C.air, "font-size": 14, "font-weight": 600 },
+        `emulated EDGE, 0.2 Mbit/s: ${M.air} to upload`));
       if (playing && el_ > dur + 600) advance(now);
     } else {
       const to = posOf(s);
@@ -433,7 +417,7 @@ renderTrace();
       const u = reduce || !playing && el_ > MOVE ? 1 : Math.min(1, el_ / MOVE);
       const e = ease(u);
       const x = from.x + (to.x - from.x) * e, y = from.y + (to.y - from.y) * e;
-      if (s.row === "radio") radioBand.setAttribute("stroke", C.sim);
+      if (s.row === "radio") radioBand.setAttribute("stroke", C.air);
       else bands.filter(b => b.side === s.side && b.row === s.row).forEach(b => b.el.setAttribute("fill", "#22345a"));
       dyn.append(packet(x, y, s.h, s.phy, s.check && u >= 1));
       if (playing && el_ > MOVE + HOLD + (s.check ? 900 : 0) + (idx === STEPS.length - 1 ? 1200 : 0)) advance(now);
@@ -455,7 +439,7 @@ renderTrace();
     const key = idx + mode;
     if (key === lastCap) return;
     lastCap = key;
-    const col = s.travel || s.phy || (s.row === 4) ? C.sim : s.row === 1 ? C.built : C.muted;
+    const col = s.travel || s.phy || (s.row === 4) ? C.air : s.row === 1 ? C.built : C.muted;
     capEl.style.setProperty("--c", col); prog.style.setProperty("--c", col);
     capEl.querySelector(".step").textContent = `${idx + 1}/${STEPS.length} · ${s.t}`;
     capEl.querySelector(".txt").textContent = s[mode];

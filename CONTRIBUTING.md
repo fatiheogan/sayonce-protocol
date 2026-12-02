@@ -22,4 +22,5 @@ for every PR; a PR with a red check is not merged.
 
 - Python 3.10+
 - Type hints on public functions
-- Keep protocol code in `src/sayonce/`, experiment code in `benchmarks/`
+- Keep protocol code in `src/sayonce/`, experiment code in `src/sayonce/bench/`
+  (5G NR simulation in `sionna_nr/`)
