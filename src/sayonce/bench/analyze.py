@@ -32,11 +32,12 @@ SERIES = {
     "jsonrpc":      {"color": "#eb6834", "marker": "s", "label": "JSON-RPC"},
     "jsonrpc-gzip": {"color": "#1baf7a", "marker": "^", "label": "JSON-RPC+gzip"},
     "jsonrpc-zstd": {"color": "#eda100", "marker": "v", "label": "JSON-RPC+zstd"},
+    "jsonrpc-dict": {"color": "#8a3ffc", "marker": "X", "label": "JSON-RPC+dict (RFC 9842)"},
     "cbor-full":    {"color": "#e87ba4", "marker": "D", "label": "CBOR, no delta"},
     "json-delta":   {"color": "#008300", "marker": "P", "label": "JSON + delta"},
     "sayonce-raw":  {"color": "#6250d6", "marker": "X", "label": "SayOnce, no zstd"},
 }
-ORDER = ["jsonrpc", "jsonrpc-gzip", "jsonrpc-zstd", "cbor-full", "json-delta", "sayonce-raw", "sayonce"]
+ORDER = ["jsonrpc", "jsonrpc-gzip", "jsonrpc-zstd", "jsonrpc-dict", "cbor-full", "json-delta", "sayonce-raw", "sayonce"]
 SURFACE, INK, INK2, GRID = "#fcfcfb", "#2b2b2a", "#6b6a64", "#e6e5e0"
 
 plt.rcParams.update({
@@ -400,7 +401,7 @@ def build(sweep: Path, out: Path, network_csv: Path | None, prices: dict,
         md += ["HTTP header share of all bytes:\n", md_table(["context", "JSON-RPC", "JSON + delta"], hb), ""]
 
     # 2. wire tokens
-    tok_systems = [s for s in systems if s not in ("jsonrpc-gzip", "jsonrpc-zstd")]
+    tok_systems = [s for s in systems if s not in ("jsonrpc-gzip", "jsonrpc-zstd", "jsonrpc-dict")]
     fig_cumulative(ideal, "cum_wire_tokens", "cumulative tokens (log)",
                    "Tokens of information exchanged between the agents",
                    out / "fig2_cumulative_wire_tokens.png", tok_systems)

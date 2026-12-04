@@ -13,6 +13,7 @@ only difference between them is what goes over the wire.
 | `jsonrpc` | B1 | JSON-RPC (compact) | HTTP/1.1 keep-alive | full |
 | `jsonrpc-gzip` | B2 | JSON-RPC + gzip | HTTP/1.1 keep-alive | full |
 | `jsonrpc-zstd` | B2 | JSON-RPC + zstd | HTTP/1.1 keep-alive | full |
+| `jsonrpc-dict` | B5 | JSON-RPC + zstd with the previous message as dictionary (RFC 9842 `dcz`) | HTTP/1.1 keep-alive | full (stateful compression) |
 | `cbor-full` | B3 | CBOR + dictionary | TCP | full |
 | `json-delta` | B4 | JSON-RPC (compact) | HTTP/1.1 keep-alive | delta |
 | `sayonce` | S | CBOR + dictionary | TCP | delta |
@@ -25,6 +26,10 @@ Notes on fairness:
   (`RoundResult.header_bytes`) so results can be shown with and without them.
 - The stateless baselines have no setup cost; SayOnce and `json-delta` pay
   for the context once in their setup message.
+- `jsonrpc-dict` is the strongest standard alternative: HTTP Compression
+  Dictionary Transport (RFC 9842) applied to every message, with the previous
+  message of the same direction as the zstd dictionary. Like SayOnce it needs
+  both ends to keep state. Results: `results/stateful_baseline/`.
 - `sample_context()` generates varied text from a seeded vocabulary. It
   compresses about 3x like real JSON. (An earlier version used repeated
   filler that compressed 25x, which made the compressed baselines look

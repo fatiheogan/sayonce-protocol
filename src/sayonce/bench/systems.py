@@ -5,6 +5,7 @@
 | jsonrpc        | JSON-RPC          | HTTP      | full    (B1)      |
 | jsonrpc-gzip   | JSON-RPC + gzip   | HTTP      | full    (B2)      |
 | jsonrpc-zstd   | JSON-RPC + zstd   | HTTP      | full    (B2)      |
+| jsonrpc-dict   | JSON-RPC + zstd, previous message as dictionary (RFC 9842 dcz) | HTTP | full (B5) |
 | cbor-full      | CBOR + dictionary | TCP       | full    (B3)      |
 | json-delta     | JSON-RPC          | HTTP      | delta   (B4)      |
 | sayonce-raw    | CBOR + dictionary | TCP       | delta   (S, no frame compression) |
@@ -211,7 +212,7 @@ class JsonRpcSystem(System):
 
     def __init__(self, encoding: str | None = None):
         self.encoding = encoding
-        self.name = "jsonrpc" if encoding is None else f"jsonrpc-{encoding}"
+        self.name = {None: "jsonrpc", "dcz": "jsonrpc-dict"}.get(encoding, f"jsonrpc-{encoding}")
         self.http_server: HttpServer | None = None
         self.http: HttpClient | None = None
         self.store: ContextStore | None = None
@@ -526,6 +527,7 @@ SYSTEMS = {
     "jsonrpc": lambda: JsonRpcSystem(),
     "jsonrpc-gzip": lambda: JsonRpcSystem("gzip"),
     "jsonrpc-zstd": lambda: JsonRpcSystem("zstd"),
+    "jsonrpc-dict": lambda: JsonRpcSystem("dcz"),
     "cbor-full": CborFullSystem,
     "json-delta": JsonDeltaSystem,
     "sayonce-raw": lambda: SayOnceSystem(compress=False),

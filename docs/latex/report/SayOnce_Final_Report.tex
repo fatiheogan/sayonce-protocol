@@ -1,0 +1,916 @@
+\documentclass[journal]{IEEEtran}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{array}
+\usepackage{url}
+\usepackage{stfloats}
+\usepackage{listings}
+
+\hyphenation{Sync-hro-ni-sation re-syn-chro-ni-sa-tion Say-Once JSON-RPC Wire-shark}
+
+\newcommand{\x}{$\times$}
+\newcommand{\code}[1]{\texttt{#1}}
+\renewcommand{\arraystretch}{1.15}
+\setlength{\tabcolsep}{3pt}
+
+\lstset{basicstyle=\ttfamily\scriptsize,breaklines=true,columns=fullflexible,
+  keepspaces=true,frame=none,xleftmargin=0pt,aboveskip=4pt,belowskip=4pt}
+
+\begin{document}
+
+\title{SayOnce: A Token- and Bandwidth-Efficient\\ Communication Protocol for AI Agents}
+
+\author{Ömer~Faruk~Gürsel,
+        Fatih~Emre~Oğan,
+        and~Enes~Ersoy%
+\thanks{Final Report, CSE 476/575 Mobile Communication and Networks, Fall 2026. Instructor: Prof. Dr. Hasari Çelebi. Layer: application layer, inter-agent communication protocol.}%
+\thanks{The authors are with the Department of Computer Engineering, Gebze Technical University (student IDs: Ö.~F.~Gürsel 210104004053, F.~E.~Oğan 230104004090, E.~Ersoy 220104004083).}%
+\thanks{Repository: \texttt{github.com/fatiheogan/sayonce-protocol}}}
+
+\markboth{CSE 476/575 Mobile Communication and Networks, Final Report, December 2026}%
+{Gürsel \MakeLowercase{\textit{et al.}}: SayOnce: A Token- and Bandwidth-Efficient Communication Protocol for AI Agents}
+
+\maketitle
+
+\begin{abstract}
+SayOnce sends the shared context of a multi-round AI-agent conversation once and then only the changes. Today's agent protocols (MCP, A2A, LLM APIs) exchange JSON over HTTP, and on links where the receiver keeps no state the system prompt, tool definitions and history are re-sent in every round. SayOnce replaces this with a compact CBOR encoding with intent-based message types, a shared, versioned context updated with hash-checked deltas, zstd compression of large frames and a resynchronisation step. We compared a Python implementation with six baselines on the real tool definitions of 12 public MCP servers. After 50 rounds SayOnce moves 27--147\x{} fewer bytes than JSON-RPC and 10--29\x{} fewer than gzip-compressed JSON-RPC. An ablation shows that sending the context once is the main gain (9--35\x), and a stateful baseline with RFC~9842 dictionary compression confirms it: it recovers most of the saving, while SayOnce still sends 1.8--2.6\x{} fewer bytes, mainly because it carries no HTTP headers. On slow links bytes become time: at 100~KB a 20-round conversation takes 2.1--12.3\x{} longer with JSON-RPC on emulated 4G to EDGE links, 4.1\x{} longer on a real 4G link, and on a 5G NR uplink simulated with NVIDIA Sionna 5.7\x{} longer for the median phone and 62\x{} at the cell edge. Kernel tc netem and a Wireshark capture confirm the results. On LTE the radio-energy saving is 40\% for back-to-back rounds but only 4--8\% with idle gaps. LLM input tokens do not change: SayOnce saves link bytes and time, not model tokens.
+\end{abstract}
+
+\begin{IEEEkeywords}
+5G NR, agent communication protocols, CBOR, delta encoding, Model Context Protocol (MCP), mobile networks, network emulation, NVIDIA Sionna, radio energy, zstd.
+\end{IEEEkeywords}
+
+%======================================================================
+\section{Introduction}\label{sec:intro}
+\IEEEPARstart{M}{ulti-round} agent conversations repeat their context, and on a mobile link that repetition costs time, data and battery. An AI agent works with a large context: a system prompt, the definitions of the tools it may call, the conversation history and some shared variables. In our real-tool workload this context is 1--100~KB, while the new information in one round is often a few hundred bytes. When the receiver of a message keeps no state, the sender has to put the whole context into every message.
+
+This is how most agent traffic works today. A host application calls a stateless LLM API with the full prompt in every request, and an agent that delegates work to a stateless remote agent sends the context again with each task. The messages are JSON over HTTP, which is easy to debug but verbose. On a data-centre link this hardly matters. On a phone, a vehicle or an edge device on 3G, 4G or at the edge of a 5G cell, uplink bandwidth is small, round-trip times are long, packets get lost and every transmission keeps the cellular radio in a high-power state.
+
+\subsection{Research Question}
+Can a compact, intent-based protocol that shares the context once and then sends only changes reduce the bytes and tokens needed for multi-round agent communication, compared with the JSON-based approach used today?
+
+We split the question into four measurable parts:
+\begin{enumerate}
+\item Bytes: how many bytes cross the link per conversation, as rounds and context size grow?
+\item Tokens: how many tokens do the agents exchange, and does the receiving model read fewer tokens?
+\item Time: does the byte saving shorten a conversation on emulated and real mobile links, with delay and loss?
+\item Cost of the design: what does keeping state cost, in recovery after faults, in energy on a phone, and in security?
+\end{enumerate}
+
+\subsection{Contributions}
+\begin{itemize}
+\item SayOnce, an application-layer protocol for agent-to-agent communication: length-prefixed binary frames, eight message types, four intents, a shared context agreed once, hash-checked deltas, resynchronisation and session resume (Section~\ref{sec:design}).
+\item A Python implementation with two agents, six baselines (JSON-RPC over HTTP, JSON-RPC with gzip or zstd, CBOR with the full context, JSON with deltas, and JSON-RPC with RFC~9842-style dictionary compression) and an ablation variant, covered by 159 automated tests (Section~\ref{sec:impl}).
+\item A reproducible evaluation on a workload built from the real tool definitions of 12 public MCP servers: bytes, tokens, ablation, a stateful dictionary-compression baseline, LLM input and cost, time over emulated links, and recovery cost (Sections~\ref{sec:method}--\ref{sec:results}).
+\item Validation on real networks: kernel \code{tc netem}, a two-computer measurement over a real 4G hotspot, and a Wireshark packet capture (Section~\ref{sec:real}).
+\item A 5G NR uplink simulated with NVIDIA Sionna: link-level PUSCH block error rates and a system-level cell of 2000 phones turned into link profiles for the same experiments (Section~\ref{sec:sionna}).
+\item A mobile radio-energy analysis with an LTE/3G RRC state model (Section~\ref{sec:energy}), and a discussion of where SayOnce fits next to MCP, A2A and LLM provider features, its security risks and its limits (Sections~\ref{sec:disc}--\ref{sec:limits}).
+\end{itemize}
+
+\subsection{Outline}
+Section~\ref{sec:related} reviews existing protocols and related techniques. Section~\ref{sec:req} lists the requirements. Sections~\ref{sec:design} and~\ref{sec:impl} describe the design and the implementation. Section~\ref{sec:method} explains the experiments, Section~\ref{sec:results} gives the results, Section~\ref{sec:real} validates them on real networks, Section~\ref{sec:sionna} on a 5G NR uplink simulated with Sionna, and Section~\ref{sec:energy} estimates radio energy. Sections~\ref{sec:disc}--\ref{sec:concl} discuss, list limitations and conclude.
+
+%======================================================================
+\section{Background and Related Work}\label{sec:related}
+The context is re-sent on the links where the receiver keeps no state, not on every agent link, so SayOnce targets agent-to-agent and device-to-gateway links rather than MCP's tool-call link.
+
+\subsection{Today's Agent Protocols}
+\emph{Model Context Protocol (MCP)} connects an LLM host application to tool servers with JSON-RPC 2.0 over stdio or Streamable HTTP~\cite{mcp}. The client fetches the tool definitions once with \code{tools/list}; a \code{tools/call} then carries only the tool name and arguments. The 2026-07-28 revision asks servers to return \code{tools/list} in a deterministic order to improve LLM prompt-cache hits, and it removed protocol-level sessions from Streamable HTTP, i.e., MCP is moving towards stateless servers.
+
+\emph{Agent2Agent (A2A)} lets one agent delegate tasks to another with JSON-RPC 2.0 over HTTP (gRPC and REST bindings also exist)~\cite{a2a}. Messages that belong together share a \code{contextId}, but A2A defines no shared-state or delta mechanism: a stateless remote agent needs the context again with every task.
+
+\emph{LLM provider APIs} (Messages, Chat Completions, Responses) are stateless by default: every request carries the system prompt, every tool definition and the whole history. OpenAI's Responses API can keep conversation state on the server (\code{previous\_response\_id}), which avoids re-uploading the history, but its documentation states that all earlier input tokens are still billed~\cite{oaistate}. Table~\ref{tab:links} summarises these links.
+
+\begin{table}[!t]
+\caption{Agent Links and Whether the Context Is Re-Sent Every Round}
+\label{tab:links}
+\centering\footnotesize
+\begin{tabular}{|>{\raggedright}p{0.22\columnwidth}|>{\raggedright}p{0.28\columnwidth}|>{\raggedright\arraybackslash}p{0.36\columnwidth}|}
+\hline
+\textbf{Link} & \textbf{Protocol today} & \textbf{Context re-sent every round?}\\\hline
+host $\leftrightarrow$ MCP server & JSON-RPC 2.0 over stdio or Streamable HTTP & No: tool definitions are fetched once with \code{tools/list}\\\hline
+host $\leftrightarrow$ LLM provider & stateless HTTPS API & Yes: system prompt, tools and history in every request\\\hline
+agent $\leftrightarrow$ agent & A2A, JSON-RPC 2.0 over HTTP & Depends on the remote agent; no delta mechanism is defined\\\hline
+\end{tabular}
+\end{table}
+
+SayOnce targets the last two shapes: agent $\leftrightarrow$ agent delegation, and device $\leftrightarrow$ gateway, where a phone talks SayOnce to a gateway that keeps the session and makes the stateless LLM calls from the data centre. Our JSON-RPC baseline models exactly these links: the full context in every request.
+
+\subsection{Related Techniques}
+Table~\ref{tab:related} lists the techniques closest to SayOnce.
+
+\begin{table}[!t]
+\caption{Related Techniques and Their Relation to SayOnce}
+\label{tab:related}
+\centering\footnotesize
+\begin{tabular}{|>{\raggedright}p{0.24\columnwidth}|>{\raggedright}p{0.28\columnwidth}|>{\raggedright\arraybackslash}p{0.34\columnwidth}|}
+\hline
+\textbf{Technique} & \textbf{Idea} & \textbf{Relation to SayOnce}\\\hline
+HPACK (RFC 7541, HTTP/2)~\cite{hpack}, QPACK (RFC 9204, HTTP/3)~\cite{qpack} & both ends keep a table of earlier headers and send indices instead of repeating them & the same principle (shared state, send references) applied to headers; SayOnce applies it to the payload\\\hline
+Compression Dictionary Transport (RFC 9842, 2025)~\cite{rfc9842} & an earlier version of a resource is the compression dictionary for the next (delta compression over HTTP) & the closest standard alternative; our \code{jsonrpc-dict} baseline uses the previous message as dictionary and recovers most of the gain (Section~\ref{sec:dict})\\\hline
+CBOR (RFC 8949)~\cite{cbor}, Protocol Buffers / gRPC & compact binary encodings & our ablation: binary encoding alone saves about 15\%\\\hline
+gzip / zstd~\cite{zstd} per message & stateless compression & our \code{jsonrpc-gzip} baseline: compresses each request 5--6\x{} but cannot use repetition across rounds\\\hline
+prompt caching (Anthropic, OpenAI)~\cite{anthcache,oaicache} & the provider reuses the processed prompt prefix & cuts token cost and latency, not bytes; complementary (Section~\ref{sec:disc})\\\hline
+\end{tabular}
+\end{table}
+
+SayOnce combines a binary encoding, application-level shared state and per-frame compression in one small protocol for agent messages, and evaluates the combination on mobile links.
+
+%======================================================================
+\section{Requirements}\label{sec:req}
+The protocol must cut repeated bytes without losing correctness, and the evaluation must make that measurable and reproducible on mobile-like links. The requirements below come from the project proposal and from the specification (\path{docs/protocol.md}); the last column says where each one is met or checked.
+
+\subsection{Functional Requirements}
+The functional requirements are listed in Table~\ref{tab:freq}.
+
+\begin{table}[!t]
+\caption{Functional Requirements}
+\label{tab:freq}
+\centering\footnotesize
+\begin{tabular}{|c|>{\raggedright}p{0.38\columnwidth}|>{\raggedright\arraybackslash}p{0.43\columnwidth}|}
+\hline
+\textbf{ID} & \textbf{Requirement} & \textbf{Where met / checked}\\\hline
+F1 & Send the shared context (instructions, tools, history, variables) once per session & \code{HELLO} (Section~\ref{sec:context}); Wireshark capture (Section~\ref{sec:wireshark})\\\hline
+F2 & After the setup, send only the new message and the context changes & \code{MSG} / \code{REPLY} with delta operations and implicit history append (Section~\ref{sec:deltas})\\\hline
+F3 & Carry the meaning of a message as a small, fixed intent vocabulary & four intents: \code{REQUEST}, \code{INFORM}, \code{DELEGATE}, \code{CANCEL} (Section~\ref{sec:intents})\\\hline
+F4 & Detect any divergence between the two copies of the context & version number and 8-byte context hash on every message (Section~\ref{sec:hashing})\\\hline
+F5 & Recover from divergence, lost state and dropped connections without restarting the task & \code{RESYNC} / \code{SNAPSHOT} and session resume; fault-injection tests (Section~\ref{sec:recovery})\\\hline
+F6 & Reject malformed or oversized frames safely & \code{ERROR} codes, 16~MiB frame limit, decompression-bomb guard (Section~\ref{sec:framing})\\\hline
+F7 & Let the receiving model read the same prompt as with JSON & the receiver renders the full context every round; identical LLM input tokens (Section~\ref{sec:llm})\\\hline
+\end{tabular}
+\end{table}
+
+\subsection{Non-Functional Requirements}
+The non-functional requirements are listed in Table~\ref{tab:nfreq}.
+
+\begin{table}[!t]
+\caption{Non-Functional Requirements}
+\label{tab:nfreq}
+\centering\footnotesize
+\begin{tabular}{|c|>{\raggedright}p{0.38\columnwidth}|>{\raggedright\arraybackslash}p{0.43\columnwidth}|}
+\hline
+\textbf{ID} & \textbf{Requirement} & \textbf{Where met / checked}\\\hline
+N1 & Fewer bytes than JSON-RPC and compressed JSON-RPC in multi-round conversations & 27--147\x{} and 10--29\x{} fewer after 50 rounds (Section~\ref{sec:bytes})\\\hline
+N2 & Per-message cost proportional to the size of the change, not of the context & per-segment hashing and copy-on-write context store (Section~\ref{sec:hashing})\\\hline
+N3 & Shorter conversations on slow, lossy links & emulated 4G/3G/EDGE, kernel netem, real 4G (Sections~\ref{sec:time}, \ref{sec:real})\\\hline
+N4 & A stable prompt prefix for provider prompt caching & fixed segment order \code{sys}, \code{tools}, \code{hist}, \code{vars}; 97\% cacheable (Section~\ref{sec:llm})\\\hline
+N5 & Runs over any reliable byte stream with standard libraries & TCP, CBOR (\code{cbor2}), zstd (\code{zstandard}), Python 3.10+\\\hline
+N6 & Reproducible results & every result has a command, a CSV and a metadata file; CI runs the tests (Appendix)\\\hline
+\end{tabular}
+\end{table}
+
+\subsection{Evaluation Requirements (From the Proposal)}
+\begin{itemize}
+\item \emph{Parameters:} 1--50 rounds, 1--100~KB context, 0--5\% loss, 50--200~ms delay.
+\item \emph{Metrics:} bytes on the wire, tokens, latency, CPU time, and cost per 1,000 tasks.
+\item \emph{Baselines:} JSON-RPC over HTTP (MCP/A2A style), JSON + gzip/zstd, and a binary encoding without deltas; we added a stateful dictionary-compression baseline (RFC~9842).
+\item \emph{Ablation:} separate the gain of binary encoding from the gain of delta updates.
+\item \emph{Network:} emulated delay and loss (\code{tc netem}~\cite{netem}), plus a real mobile network test.
+\end{itemize}
+
+Out of scope for v0.1: authentication and encryption (to be layered on TLS), sessions with more than two parties, and concurrent requests inside one session (a session is strictly request/response).
+
+%======================================================================
+\section{Protocol Design}\label{sec:design}
+Both agents keep the same versioned context; the client sends it once in \code{HELLO}, and every later frame carries only the new message, the changes and a hash that proves both copies still match. The full specification is in \path{docs/protocol.md} (version 0.1). Fig.~\ref{fig:flow} shows the session flow.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figs/flow.png}
+\caption{SayOnce session flow; frame sizes from the Wireshark capture (10~KB context). The context crosses the link once; each round carries only the change.}
+\label{fig:flow}
+\end{figure}
+
+The one large frame is the compressed \code{HELLO}; after it, each round costs about 400 bytes in both directions, and the shaded part runs only when a check fails.
+
+\subsection{Transport and Framing}\label{sec:framing}
+SayOnce runs over any reliable byte stream; version 0.1 uses TCP. Each frame is a 4-byte big-endian length followed by a CBOR-encoded array:
+\begin{lstlisting}[basicstyle=\ttfamily\fontsize{6.5}{7.5}\selectfont]
++-------------------+-----------------------------------------+
+| length (4 B, BE)  | CBOR array [ver, type, seq, ctx_v, body]|
++-------------------+-----------------------------------------+
+\end{lstlisting}
+\begin{itemize}
+\item \code{ver} is the protocol version, \code{type} the message type, \code{seq} a per-direction sequence number and \code{ctx\_v} the context version the sender had before this frame.
+\item \code{body} is a CBOR map whose keys are small integers (0--4), not strings: a key costs one byte instead of a JSON field name.
+\item The frame is an array, not a map, so the header carries no key names at all.
+\item Frames of 1~KB or more (in practice \code{HELLO} and \code{SNAPSHOT}) are zstd-compressed when that makes them smaller, wrapped in CBOR tag 4100. The zstd data must declare its decompressed size and stay under the 16~MiB frame limit, which blocks decompression bombs.
+\end{itemize}
+
+\subsection{Message Types and Intents}\label{sec:intents}
+The eight message types are listed in Table~\ref{tab:msgtypes}.
+
+\begin{table}[!t]
+\caption{Message Types}
+\label{tab:msgtypes}
+\centering\footnotesize
+\begin{tabular}{|c|>{\raggedright}p{0.2\columnwidth}|>{\raggedright}p{0.17\columnwidth}|>{\raggedright\arraybackslash}p{0.42\columnwidth}|}
+\hline
+\textbf{Code} & \textbf{Message} & \textbf{Direction} & \textbf{Purpose}\\\hline
+1 & \code{HELLO} & client $\rightarrow$ server & open a session; send the dictionary and the full initial context (version 0)\\\hline
+2 & \code{HELLO\_ACK} & server $\rightarrow$ client & accept; return the session id and the hash of the stored context\\\hline
+3 & \code{MSG} & client $\rightarrow$ server & an intent, the new content, a delta and the new context hash\\\hline
+4 & \code{REPLY} & server $\rightarrow$ client & status, the answer, the server's own delta and the new hash\\\hline
+5 & \code{RESYNC} & either & ``my context does not match yours'' (version, hash, unknown session or failed apply)\\\hline
+6 & \code{SNAPSHOT} & either & the full context, sent in answer to \code{RESYNC}\\\hline
+7 & \code{ERROR} & either & bad frame, unsupported version, unknown type, frame too large, out of order\\\hline
+8 & \code{BYE} & either & close the session\\\hline
+\end{tabular}
+\end{table}
+
+Every \code{MSG} carries one of four intents, so the receiver knows what is asked without parsing free text: \code{REQUEST} (do something and return a result), \code{INFORM} (share information, only an acknowledgement expected), \code{DELEGATE} (hand over a subtask) and \code{CANCEL} (cancel an earlier task by \code{task\_id}).
+
+\subsection{Shared Context and Dictionary}\label{sec:context}
+The context is a CBOR map with four segments in a fixed order: \code{sys} (instructions, rarely changes), \code{tools} (tool definitions, rarely changes), \code{hist} (the conversation, grows every round) and \code{vars} (shared task state). The fixed order puts the stable parts first, which keeps the prompt prefix stable for provider prompt caching.
+
+\code{HELLO} also carries a \emph{dictionary}: a list of strings such as tool names and common keys. Where a string is expected (a map key in the context or a delta, a path element, a tool name), an unsigned integer $i$ means ``dictionary entry $i$''; indices 0--23 cost one byte. The hash is always computed on the expanded string form, so the dictionary changes only the bytes on the wire, never the meaning.
+
+\subsection{Deltas and the Session Rules}\label{sec:deltas}
+A delta is a list of operations applied in order: \code{SET [1, path, value]}, \code{DEL [2, path]} and \code{APPEND [3, path, items]}, where \code{path} is a list of keys and indices such as \code{["vars", "status"]}. The new message is never sent twice: both sides append it to \code{hist} automatically (as \code{\{r:~"c", i:~intent, c:~content\}} for a \code{MSG}, \code{\{r:~"s", s:~status, c:~content\}} for a \code{REPLY}) before applying the explicit delta.
+
+A session is half-duplex: the client sends one \code{MSG} and waits for its \code{REPLY} before the next one, so only one side changes the context at a time. Every \code{MSG} and \code{REPLY} raises the version by exactly one.
+
+\subsection{Hashing, Verification and Recovery}\label{sec:hashing}
+The context hash is built from per-segment hashes, so a message re-hashes only what it changed. Each segment is hashed with BLAKE2b~\cite{blake2} over its canonical CBOR encoding (RFC 8949 \S4.2.1~\cite{cbor}); the history is a hash chain, so appending one turn costs one small hash; the 8-byte context hash combines the segment hashes in sorted order. Together with a copy-on-write context store, this makes the per-message cost depend on the size of the change, not the size of the context.
+
+On every \code{MSG} or \code{REPLY} the receiver (1) checks the version, (2) applies the history append and the delta on a copy, (3) compares the resulting hash with the one in the frame, and (4) commits only if all three succeed. Any failure triggers \code{RESYNC}; the other side answers with a \code{SNAPSHOT} of its context, and the server's context wins if both sides resync at once. If the server detects the problem, the client rolls its context back, sends a \code{SNAPSHOT} and then the same \code{MSG} again, so the message lands in the history exactly once. A client gives up after three attempts for the same \code{MSG}.
+
+A client that reconnects sends \code{HELLO} with \code{resume = [session\_id, ctx\_v, ctx\_h]} and an empty context; if the server still holds that session at the same version and hash, the session continues without re-sending anything. Because TCP already retransmits lost packets, loss shows up as extra latency, not as lost frames: \code{RESYNC} is needed only after a reconnect, a restart that loses state, or a corrupted copy.
+
+%======================================================================
+\section{Implementation}\label{sec:impl}
+SayOnce and its benchmark are about 4,400 lines of Python 3.10+ in one package, with 159 automated tests that run on every push for Python 3.10--3.13. Dependencies are \code{cbor2} (CBOR), \code{zstandard} (zstd), \code{tiktoken} (token counts) and \code{matplotlib} (figures); the network code uses only the standard library (\code{asyncio}).
+
+\subsection{Protocol Library (\texttt{src/sayonce/})}
+The modules of the protocol library are listed in Table~\ref{tab:modules}.
+
+\begin{table}[!t]
+\caption{Protocol Library Modules}
+\label{tab:modules}
+\centering\footnotesize
+\begin{tabular}{|>{\raggedright}p{0.235\columnwidth}|r|>{\raggedright\arraybackslash}p{0.575\columnwidth}|}
+\hline
+\textbf{Module} & \textbf{Lines} & \textbf{Role}\\\hline
+\code{codec.py} & 271 & frame encoding: length prefix, CBOR array, integer keys, dictionary references, zstd frames with the size limit\\\hline
+\code{messages.py} & 370 & the eight message types, intents, statuses and delta operations as typed objects\\\hline
+\code{context.py} & 330 & \code{ContextStore}: copy-on-write segments, delta application on a copy, per-segment BLAKE2b hashing with the history chain, \code{verify()}\\\hline
+\code{session.py} & 418 & \code{ClientSession} and \code{Server}: \code{HELLO} and resume, the receive procedure, \code{RESYNC}/\code{SNAPSHOT} with roll-back, retry limit\\\hline
+\code{transport.py} & 87 & \code{Framed\-Connection}: length-prefixed frames over an \code{asyncio} TCP stream\\\hline
+\code{agents.py} & 138 & the worker agent (Agent B) and its deterministic mock LLM; Agent A is the benchmark client built on \code{ClientSession}\\\hline
+\end{tabular}
+\end{table}
+
+The mock LLM answers each request with a deterministic text of about 200 characters and sets a \code{status} variable, so every \code{REPLY} also carries a small delta. A real model would change the answers but not what the protocol sends around them; we keep the mock so that every run is exactly repeatable.
+
+\subsection{Baselines and Ablation Variants (\texttt{src/sayonce/bench/\allowbreak systems.py})}
+Every system runs the same worker and keeps the same client-side context, so all of them end with the same shared state and the same answers; only what crosses the wire differs (Table~\ref{tab:systems}).
+
+\begin{table*}[!t]
+\caption{Baselines and Ablation Variants}
+\label{tab:systems}
+\centering\footnotesize
+\begin{tabular}{|>{\raggedright}p{0.17\textwidth}|>{\raggedright}p{0.24\textwidth}|>{\raggedright}p{0.2\textwidth}|>{\raggedright}p{0.09\textwidth}|>{\raggedright\arraybackslash}p{0.2\textwidth}|}
+\hline
+\textbf{System} & \textbf{Encoding} & \textbf{Transport} & \textbf{Context per round} & \textbf{Role}\\\hline
+\code{jsonrpc} & JSON-RPC 2.0 & HTTP/1.1 keep-alive, MCP-style headers & full & main baseline (B1)\\\hline
+\code{jsonrpc-gzip}, \code{jsonrpc-zstd} & JSON-RPC + gzip / zstd body & HTTP/1.1 & full & is compression alone enough? (B2)\\\hline
+\code{jsonrpc-dict} & JSON-RPC + zstd with the previous message as dictionary (RFC~9842 \code{dcz}) & HTTP/1.1 & full (stateful compression) & is standard HTTP enough? (B5)\\\hline
+\code{cbor-full} & CBOR + dictionary & TCP frames & full & binary encoding only (B3)\\\hline
+\code{json-delta} & JSON-RPC with SayOnce's deltas & HTTP/1.1 & delta & deltas only (B4)\\\hline
+\code{sayonce-raw} & SayOnce without frame compression & TCP frames & delta & gain from compressing \code{HELLO}\\\hline
+\code{sayonce} & CBOR + dictionary + delta + zstd for large frames & TCP frames & delta & the full protocol\\\hline
+\end{tabular}
+\end{table*}
+
+The HTTP baselines use a minimal HTTP/1.1 client and server (\code{http.py}) that send the same headers as an MCP Streamable HTTP client (\code{Content-Type}, \code{Accept}, \code{Mcp-Protocol-Version}, keep-alive), so header overhead is counted as in real deployments. The \code{jsonrpc-dict} baseline models HTTP Compression Dictionary Transport (RFC~9842)~\cite{rfc9842} applied to every message in both directions: each body is compressed with zstd (level 3, as in \code{jsonrpc-zstd}) using the previous message of the same direction as a raw-content dictionary, and sent in the \code{dcz} format (an 8-byte magic number, the SHA-256 of the dictionary, then the zstd stream). Requests carry an \code{Available-Dictionary} header for the previous response, and the first message of each direction is plain zstd. The receiver must keep the previous message to decode, so this baseline is as stateful as SayOnce.
+
+\subsection{Benchmark Tooling (\texttt{src/sayonce/bench/})}
+\begin{itemize}
+\item \code{workload.py} builds seeded, repeatable conversations; every system gets exactly the same one.
+\item \code{harness.py} runs systems \x{} context sizes \x{} rounds \x{} repeats \x{} network profiles and writes one CSV row per round with a \code{.meta.json} file (versions, platform, arguments).
+\item \code{netem.py} is an in-process TCP proxy that adds delay, bandwidth limits and loss without root rights (Section~\ref{sec:emul}); \path{scripts/netem.sh} and \path{scripts/netem_docker.sh} drive kernel \code{tc netem} instead.
+\item \code{faults.py} injects corrupted messages, diverged contexts, dropped connections and server restarts.
+\item \code{remote.py} runs the same benchmark between two computers; \code{validate.py} compares emulator, kernel and real-network runs.
+\item \code{tokens.py} counts tokens with \code{tiktoken} (\code{o200k\_base}); \code{analyze.py} produces the tables and figures; \code{energy.py} computes radio energy (Section~\ref{sec:energy}).
+\item \path{scripts/capture_lo0.sh} records a packet capture with \code{tshark} for Wireshark.
+\end{itemize}
+
+%======================================================================
+\section{Experimental Methodology}\label{sec:method}
+Every system receives the same seeded workload, and every result comes from one command whose CSV and metadata are in the repository.
+
+\subsection{Workload}
+The main workload (\code{mcp}) uses real data: a coding-agent system prompt and the tool definitions of 12 public MCP servers (time, fetch, filesystem, git, sequential-thinking, memory, context7, playwright, sentry, notion, firecrawl and atlassian; 225 tools, 287~KB). The definitions were captured from each server's \code{tools/list} answer, i.e., exactly what an agent passes to its LLM. A context of $N$~KB holds the system prompt plus tools in this order until it reaches $N$~KB, so 1~KB looks like a minimal developer setup and 100~KB like an agent with many integrations. The client messages are hand-written software-engineering requests (``Find the Jira ticket about the login redirect loop\ldots''); every 5th round is an \code{INFORM} and every round changes one shared variable.
+
+A second, generated workload (\code{travel}) gives the same conclusions (\path{results/final/}). The real workload is the fairer test: JSON schemas compress 5--6\x{} with gzip instead of 3\x, which makes the compressed baselines stronger.
+
+\subsection{Metrics}
+\begin{itemize}
+\item \emph{Bytes on the wire:} all application bytes in both directions, including framing and, for HTTP systems, request and response headers; per round and cumulative.
+\item \emph{Wire tokens:} tokens of the information that crosses the wire, rendered as canonical JSON and counted with \code{tiktoken} (\code{o200k\_base}). Compression does not change them.
+\item \emph{LLM tokens:} tokens the worker's model reads per round, split into a repeated (cacheable) prefix and new tokens; cost = uncached \x{} input price + cached \x{} cache price + output \x{} output price, with prices as parameters.
+\item \emph{Time:} total time of a conversation (setup and all rounds), and per-round latency from \code{MSG} to \code{REPLY}.
+\item \emph{Recovery:} extra bytes, time and number of resyncs per injected fault.
+\item \emph{CPU:} process CPU time for encoding and decoding.
+\end{itemize}
+
+\subsection{Experiments}
+The experiments are listed in Table~\ref{tab:experiments}.
+
+\begin{table*}[!t]
+\caption{Experiments}
+\label{tab:experiments}
+\centering\footnotesize
+\begin{tabular}{|>{\raggedright}p{0.13\textwidth}|>{\raggedright}p{0.1\textwidth}|>{\raggedright}p{0.09\textwidth}|c|c|>{\raggedright}p{0.2\textwidth}|>{\raggedright\arraybackslash}p{0.24\textwidth}|}
+\hline
+\textbf{Experiment} & \textbf{Systems} & \textbf{Context} & \textbf{Rounds} & \textbf{Repeats} & \textbf{Network} & \textbf{Output}\\\hline
+bytes and tokens sweep & 7 & 1, 10, 50, 100~KB & 50 & 3 & none & \path{results/final_mcp/sweep.csv}\\\hline
+stateful baseline & 6, with \code{jsonrpc-dict} & 1--100~KB & 50 / 20 & 3 / 5 & none; 4G, 3G, EDGE; Sionna profiles & \path{results/stateful_} \path{baseline/}\\\hline
+network profiles & 5 & 10, 100~KB & 20 & 5 & ideal, 4G, 3G, EDGE (emulator) & \path{results/final_mcp/net.csv}\\\hline
+proposal grid & 5 & 10, 100~KB & 20 & 3 & delay 50/100/200~ms \x{} loss 0/2/5\% & \path{results/final_mcp/net_grid.csv}\\\hline
+fault injection & SayOnce & 10, 100~KB & 50 & 1 & ideal, 3G & \path{results/final_mcp/faults.csv}\\\hline
+kernel validation & 4 & 10, 100~KB & 20 & 3 & 4G, 3G, EDGE, 100~ms/2\% (emulator and \code{tc netem}) & \path{results/real/emu_*}, \path{netem_*}\\\hline
+real 4G & 5 & 10, 100~KB & 20 & 3 & phone hotspot $\leftrightarrow$ Wi-Fi over the internet & \path{results/real/remote_4g.*}\\\hline
+packet capture & JSON-RPC, SayOnce & 10~KB & 5 & 1 & loopback & \path{results/real/capture.pcapng}\\\hline
+5G NR (Sionna) & 5 & 10, 100~KB & 20 & 3 & three uplink profiles derived with Sionna (Section~\ref{sec:sionna}) & \path{results/sionna_nr/net.csv}\\\hline
+\end{tabular}
+\end{table*}
+
+\subsection{Network Emulation}\label{sec:emul}
+The in-process emulator (\code{netem.py}) is a TCP proxy between client and server. Per direction it cuts data into 1,460-byte segments, serialises them at the link rate, adds a fixed one-way delay and loses each segment with probability $p$. Because TCP hides loss as delay, a lost segment arrives late: after about one RTT when at least three segments follow it (fast retransmit), otherwise after a 200~ms retransmission timeout plus one RTT. It runs on any OS, needs no root rights and is deterministic with a seed. It does not model the congestion window or slow start, so we validate it against the Linux kernel (Section~\ref{sec:netem}). The profiles are given in Table~\ref{tab:profiles}.
+
+\begin{table}[!t]
+\caption{Emulated Network Profiles}
+\label{tab:profiles}
+\centering\footnotesize
+\begin{tabular}{|l|c|c|c|}
+\hline
+\textbf{Profile} & \textbf{One-way delay} & \textbf{Loss} & \textbf{Rate}\\\hline
+4G & 30~ms & 1\% & 20~Mbit/s\\\hline
+3G & 75~ms & 2\% & 2~Mbit/s\\\hline
+EDGE & 150~ms & 2\% & 0.2~Mbit/s\\\hline
+\end{tabular}
+\end{table}
+
+\subsection{Real Networks and Energy}
+\begin{itemize}
+\item \emph{Kernel \code{tc netem}:} the same runs with the Linux kernel shaping the loopback interface (MTU set to 1,500 bytes), inside a Docker container on macOS (Apple silicon).
+\item \emph{Real 4G:} the client (MacBook Air) on the hotspot of a Xiaomi Redmi Note 12 using mobile data; the server (Windows laptop) on the GSB dormitory Wi-Fi; both connected through Tailscale (WireGuard), median RTT 92.5~ms.
+\item \emph{Packet capture:} \code{tshark} on macOS \code{lo0}, inspected in Wireshark 4.6~\cite{wireshark}.
+\item \emph{Simulated 5G NR:} uplink rate, delay and residual loss of a cell-edge, a median and a good phone, derived with NVIDIA Sionna~\cite{sionna} (Section~\ref{sec:sionna}).
+\item \emph{Energy:} measured bytes and times fed into an LTE/3G radio state model (Section~\ref{sec:energy}).
+\end{itemize}
+
+%======================================================================
+\section{Results}\label{sec:results}
+SayOnce sends 27--147\x{} fewer bytes than JSON-RPC after 50 rounds, the gain grows with the context size, and on slow links it turns into 2--12\x{} shorter conversations. All numbers in this section are from the real-tool workload (\path{results/final_mcp/}).
+
+\subsection{Bytes on the Wire}\label{sec:bytes}
+Fig.~\ref{fig:bytes} shows the cumulative bytes at 100~KB, and Table~\ref{tab:bytes} gives the cumulative bytes in both directions after 50 rounds.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figs/bytes.png}
+\caption{At 100~KB, JSON-RPC re-sends the context every round; SayOnce stays under 40~KB. Cumulative bytes in both directions over 50 rounds, real MCP tool definitions; the inset separates the stateful systems (\texttt{results/stateful\_baseline/sweep.csv}; 100~KB context, rounds 1--50).}
+\label{fig:bytes}
+\end{figure}
+
+\begin{table}[!t]
+\caption{Cumulative Bytes in Both Directions After 50 Rounds}
+\label{tab:bytes}
+\centering\footnotesize
+\begin{tabular}{|l|r|r|r|r|}
+\hline
+\textbf{System} & \textbf{1~KB} & \textbf{10~KB} & \textbf{50~KB} & \textbf{100~KB}\\\hline
+JSON-RPC & 507~KB & 946~KB & 3.17~MB & 5.67~MB\\\hline
+JSON-RPC+gzip & 182~KB & 291~KB & 778~KB & 1.11~MB\\\hline
+JSON-RPC+zstd & 188~KB & 303~KB & 824~KB & 1.16~MB\\\hline
+CBOR, no delta & 435~KB & 799~KB & 2.63~MB & 4.71~MB\\\hline
+JSON-RPC+dict & 48.3~KB & 50.6~KB & 61.2~KB & 68.0~KB\\\hline
+JSON + delta & 57.8~KB & 66.6~KB & 111~KB & 161~KB\\\hline
+SayOnce, no zstd & 19.4~KB & 27.0~KB & 65.1~KB & 107~KB\\\hline
+\textbf{SayOnce} & \textbf{18.6~KB} & \textbf{21.0~KB} & \textbf{31.8~KB} & \textbf{38.5~KB}\\\hline
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+\item The full-context systems grow linearly with rounds: every round re-sends the context. SayOnce pays for the context once (21.2~KB for the compressed \code{HELLO} at 100~KB) and then about 0.35~KB per round.
+\item SayOnce is below gzip-compressed JSON-RPC from round 2 on; in round 1 its \code{HELLO} is about the size of one gzip request.
+\item HTTP headers are a small share of JSON-RPC traffic (3.7\% at 1~KB, 0.3\% at 100~KB) but 13--35\% of JSON + delta traffic, whose messages are small. This is why binary framing still matters once deltas are used.
+\end{itemize}
+
+\subsection{Tokens Exchanged Between the Agents}
+Wire tokens measure information, not encoding, so compression does not change them. After 50 rounds at 100~KB, JSON-RPC exchanges 1.28M tokens, JSON + delta 33.1k and SayOnce 29.7k: 43\x{} fewer. At 10~KB the numbers are 216k, 11.8k and 7.9k (27\x). CBOR without deltas carries the same information as JSON-RPC (1.28M): a binary encoding alone does not reduce information.
+
+\subsection{Ablation: Where the Gain Comes From}
+Table~\ref{tab:ablation} gives the gain factors after 50 rounds (bytes before / after adding each idea).
+
+\begin{table}[!t]
+\caption{Ablation: Gain Factors After 50 Rounds (Bytes Before / After Adding Each Idea)}
+\label{tab:ablation}
+\centering\footnotesize
+\begin{tabular}{|l|>{\centering}p{0.12\columnwidth}|>{\centering}p{0.12\columnwidth}|>{\centering}p{0.14\columnwidth}|>{\centering}p{0.16\columnwidth}|>{\centering\arraybackslash}p{0.12\columnwidth}|}
+\hline
+\textbf{Context} & \textbf{Binary alone} & \textbf{Delta alone} & \textbf{Binary on top of delta} & \textbf{zstd for large frames on top} & \textbf{All together}\\\hline
+1~KB & 1.17\x & 8.8\x & 2.98\x & 1.04\x & 27.3\x\\\hline
+10~KB & 1.18\x & 14.2\x & 2.46\x & 1.29\x & 45.1\x\\\hline
+50~KB & 1.20\x & 28.5\x & 1.71\x & 2.05\x & 99.6\x\\\hline
+100~KB & 1.20\x & 35.2\x & 1.51\x & 2.78\x & 147.1\x\\\hline
+\end{tabular}
+\end{table}
+
+Sending the context once (delta) is the main gain. Binary encoding alone saves only 15--17\% because the context text dominates, but on top of deltas it saves 1.5--3\x: the remaining messages are small, so JSON keys, framing and HTTP headers become a large share of each one. Compressing large frames mainly shrinks the one-time \code{HELLO}, which matters most for large contexts.
+
+\subsection{A Stateful Baseline: RFC 9842 Dictionary Compression}\label{sec:dict}
+If sending the context once is the main gain, standard HTTP should recover most of it as soon as both ends keep state. The \code{jsonrpc-dict} baseline tests this: it still sends the full context in every request, but compresses each request with the previous one as dictionary. Table~\ref{tab:bytes} and Fig.~\ref{fig:bytes} include it, and Table~\ref{tab:dict} breaks down one round.
+
+\begin{table}[!t]
+\caption{One Round After the Setup at 100~KB (Mean of Rounds 2--50) and Median CPU Time per Round}
+\label{tab:dict}
+\centering\footnotesize
+\begin{tabular}{|l|>{\raggedleft}p{0.15\columnwidth}|>{\raggedleft}p{0.2\columnwidth}|>{\raggedleft\arraybackslash}p{0.12\columnwidth}|}
+\hline
+\textbf{System} & \textbf{Bytes per round} & \textbf{of which HTTP headers} & \textbf{CPU per round}\\\hline
+JSON-RPC+zstd & 23,162~B & 451~B (2\%) & 4.6~ms\\\hline
+JSON-RPC+dict & 958~B & 567~B (59\%) & 5.0~ms\\\hline
+JSON + delta & 1,109~B & 398~B (36\%) & 3.1~ms\\\hline
+SayOnce & 353~B & 0~B & 3.0~ms\\\hline
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+\item Shared state recovers most of the gain. After 50 rounds \code{jsonrpc-dict} sends 10.5--83\x{} fewer bytes than JSON-RPC, far below every stateless baseline and below JSON + delta, because the previous request already contains almost all of the next one.
+\item SayOnce still sends 1.8--2.6\x{} fewer bytes. After the setup \code{jsonrpc-dict} costs about 955 bytes per round at every context size, of which 567 are HTTP/1.1 headers and 80 the two \code{dcz} headers; SayOnce costs 353. With HTTP/2 or HTTP/3 header compression the per-round gap would shrink.
+\item Dictionary compression costs CPU: the compressor indexes the whole previous request every round, 5.0~ms against 3.0~ms for SayOnce at 100~KB (same run).
+\item On time the two are equal on the emulated links (Section~\ref{sec:time}); only on the narrowest uplink, at the edge of the simulated 5G cell, is \code{jsonrpc-dict} 1.3--1.7\x{} slower (Section~\ref{sec:sionna}).
+\end{itemize}
+
+The gain therefore comes from shared state, which RFC~9842 also provides. What SayOnce adds is to make that state explicit, versioned and verified on every message, with recovery when it diverges, and to drop the HTTP and JSON framing around small messages; a dictionary-compressed request that arrives at a receiver without the right dictionary simply fails.
+
+\subsection{What the Worker's Model Reads, and What It Costs}\label{sec:llm}
+The worker renders the whole shared context as its prompt every round, in every system, so LLM input tokens are identical across protocols: 1.19M input tokens over 50 rounds at 100~KB. What SayOnce guarantees is a stable prompt prefix: 97.2\% of those tokens are a repeated prefix that a provider prompt cache can serve.
+
+Table~\ref{tab:cost} gives the cost per 1,000 conversations of 50 rounds at 100~KB, with example prices (input \$3/M tokens, cached input \$0.30/M, output \$15/M, data \$2/GB; assumptions, not quotes).
+
+\begin{table}[!t]
+\caption{Cost per 1,000 Conversations of 50 Rounds at 100~KB}
+\label{tab:cost}
+\centering\footnotesize
+\begin{tabular}{|>{\raggedright}p{0.34\columnwidth}|r|r|r|}
+\hline
+\textbf{Item} & \textbf{JSON-RPC} & \textbf{JSON-RPC +gzip} & \textbf{SayOnce}\\\hline
+data transfer & \$11.33 & \$2.21 & \$0.08\\\hline
+LLM, no prompt cache (same for all) & \$3,596.51 & \$3,596.51 & \$3,596.51\\\hline
+LLM, with prefix caching (same for all) & \$473.16 & \$473.16 & \$473.16\\\hline
+\end{tabular}
+\end{table}
+
+LLM cost is 40--320\x{} JSON-RPC's data cost (with and without prompt caching) and thousands of times SayOnce's. SayOnce's direct saving is on the link (bytes, time, radio energy); its contribution to LLM cost is indirect, by keeping the prefix stable. A JSON sender that renders its prompt in a stable order would get the same cache hits.
+
+\subsection{Time Over Emulated Links}\label{sec:time}
+Table~\ref{tab:time} gives the total time of a 20-round conversation (setup included), mean of 5 runs (\path{results/stateful_baseline/net.csv}; the earlier run in \path{results/final_mcp/net.csv} without \code{jsonrpc-dict} agrees within 2\%), and Fig.~\ref{fig:time} shows the resulting ratios.
+
+\begin{table*}[!t]
+\caption{Total Time of a 20-Round Conversation Over Emulated Links (Setup Included), Mean of 5 Runs}
+\label{tab:time}
+\centering\footnotesize
+\begin{tabular}{|l|c|c|c|c|c|c|}
+\hline
+\textbf{System} & \textbf{4G, 10~KB} & \textbf{3G, 10~KB} & \textbf{EDGE, 10~KB} & \textbf{4G, 100~KB} & \textbf{3G, 100~KB} & \textbf{EDGE, 100~KB}\\\hline
+JSON-RPC & 1.82~s & 5.14~s & 18.8~s & 3.11~s & 13.4~s & 96.1~s\\\hline
+JSON-RPC+gzip & 1.61~s & 4.08~s & 10.9~s & 2.28~s & 6.50~s & 25.3~s\\\hline
+JSON-RPC+dict & 1.35~s & 3.24~s & 7.11~s & 1.45~s & 3.42~s & 7.91~s\\\hline
+JSON + delta & 1.41~s & 3.43~s & 7.84~s & 1.64~s & 4.28~s & 12.4~s\\\hline
+SayOnce & 1.40~s & 3.33~s & 6.90~s & 1.47~s & 3.53~s & 7.80~s\\\hline
+\end{tabular}
+\end{table*}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figs/time.png}
+\caption{The slower the link, the larger the gain: 12.3\x{} on EDGE at 100~KB. How many times longer a 20-round conversation takes with JSON-RPC than with SayOnce (\texttt{results/final\_mcp/net.csv}; 20 rounds, setup included, in-process emulator, mean of 5 runs).}
+\label{fig:time}
+\end{figure}
+
+The gain grows as the link gets slower and the context larger, because JSON-RPC's time is dominated by re-uploading the context through a narrow uplink. JSON + delta and JSON-RPC+dict are close to SayOnce everywhere (JSON-RPC+dict within 3\%, sometimes slightly faster): time savings come from not re-sending the context, and the encoding changes little once messages are small.
+
+On the proposal's grid (one-way delay 50/100/200~ms \x{} loss 0/2/5\%, no bandwidth limit) the two protocols take the same time without loss (1.0\x): with no bandwidth limit the time is set by round trips, and both need one per round. With 2--5\% loss JSON-RPC takes 1.2--1.4\x{} longer at 10~KB and 1.7--2.1\x{} longer at 100~KB, because larger messages span more packets and are more likely to lose one.
+
+\emph{CPU.} Median process CPU time per round at 100~KB is 3.6~ms for SayOnce, 5.9~ms for JSON-RPC and 8.0~ms for JSON-RPC+gzip: deltas and per-segment hashing keep the per-message work proportional to the change.
+
+\subsection{Cost of Recovery}\label{sec:recovery}
+We injected a fault before rounds 10, 20, 30, 40 and 50 of a 50-round SayOnce conversation. Table~\ref{tab:faults} gives the extra cost per fault compared with a fault-free run.
+
+\begin{table}[!t]
+\caption{Extra Cost per Fault Compared With a Fault-Free Run}
+\label{tab:faults}
+\centering\footnotesize
+\begin{tabular}{|>{\raggedright}p{0.3\columnwidth}|c|>{\centering}p{0.12\columnwidth}|>{\centering}p{0.12\columnwidth}|>{\centering\arraybackslash}p{0.14\columnwidth}|}
+\hline
+\textbf{Fault} & \textbf{Resyncs} & \textbf{Extra bytes, 10~KB} & \textbf{Extra bytes, 100~KB} & \textbf{Extra time on 3G, 100~KB}\\\hline
+corrupted message & 1 & 5.71~KB & 22.7~KB & 298~ms\\\hline
+server context diverged & 1 & 5.78~KB & 22.8~KB & 305~ms\\\hline
+client context diverged & 1 & 5.67~KB & 22.7~KB & 406~ms\\\hline
+server restart (state lost) & 1 & 6.16~KB & 23.5~KB & 356~ms\\\hline
+dropped connection, resumed & 0 & 572~B & 933~B & 160~ms\\\hline
+\end{tabular}
+\end{table}
+
+Every fault was detected and repaired. A \code{RESYNC} costs about one compressed context (comparable to the \code{HELLO}), i.e., a little more than one JSON-RPC+gzip round; resuming a dropped connection costs under 1~KB. Stateless baselines have nothing to recover, but they also cannot detect a corrupted message: it simply produces a wrong answer, whereas SayOnce's hash catches it.
+
+%======================================================================
+\section{Validation on Real Networks}\label{sec:real}
+Kernel \code{tc netem}, a real 4G link and a packet capture all confirm the emulated results, and where they differ the real network shows a larger advantage for SayOnce.
+
+\subsection{Kernel tc netem}\label{sec:netem}
+We repeated the network runs with the Linux kernel shaping the loopback interface, inside a Docker container on macOS (\path{scripts/netem_docker.sh}, 3 repeats). Table~\ref{tab:validation} gives how many times longer a 20-round conversation takes with JSON-RPC than with SayOnce (median).
+
+\begin{table}[!t]
+\caption{How Many Times Longer a 20-Round Conversation Takes With JSON-RPC Than With SayOnce (Median)}
+\label{tab:validation}
+\centering\footnotesize
+\begin{tabular}{|>{\raggedright}p{0.34\columnwidth}|c|c|>{\centering}p{0.1\columnwidth}|c|}
+\hline
+\textbf{Network} & \textbf{Context} & \textbf{Emulator} & \textbf{Kernel tc netem} & \textbf{Real 4G}\\\hline
+4G (30~ms, 1\%, 20~Mbit/s) & 10~KB & 1.2\x & 1.1\x & 0.8\x\\\hline
+4G & 100~KB & 1.9\x & 2.4\x & 4.1\x\\\hline
+3G (75~ms, 2\%, 2~Mbit/s) & 10~KB & 1.5\x & 1.8\x & --\\\hline
+3G & 100~KB & 3.5\x & 4.8\x & --\\\hline
+100~ms, 2\% loss, no rate limit & 10~KB & 1.2\x & 1.3\x & --\\\hline
+100~ms, 2\% loss, no rate limit & 100~KB & 1.7\x & 4.5\x & --\\\hline
+EDGE (150~ms, 2\%, 0.2~Mbit/s) & 10~KB & 2.7\x & 2.9\x & --\\\hline
+EDGE & 100~KB & 11.5\x & 12.7\x & --\\\hline
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+\item Bytes and tokens are identical in both columns; only time depends on the network.
+\item SayOnce's own times differ by 1--18\% between emulator and kernel (median 6\%, the kernel always the slower): its small messages are less affected by how loss is modelled.
+\item Where the two differ, the kernel shows a larger gap. After a loss, real TCP shrinks its congestion window and may wait for a timeout, which hurts the 100~KB JSON-RPC requests far more than the emulator's simple rule: at 100~ms / 2\% / 100~KB, JSON-RPC takes 8.3~s emulated but 24.3~s in the kernel. The emulator results of Section~\ref{sec:results} are therefore a conservative (lower) estimate of the time gain.
+\item A first quick run with loopback's default 64~KB MTU sent a 100~KB message in two packets, so loss hardly ever hit JSON-RPC and both systems looked equal. \path{scripts/netem.sh} now sets a 1,500-byte MTU, as on a real link; we report this because it shows how a test setup can hide the effect being measured.
+\end{itemize}
+
+\subsection{Real 4G Between Two Computers}\label{sec:4g}
+The client (MacBook Air) used the hotspot of a Xiaomi Redmi Note 12 on mobile data, with the phone's Wi-Fi off; the server (Windows laptop) was on the GSB dormitory Wi-Fi. Both were behind NAT, so Tailscale (WireGuard) connected them; it adds the same tunnel header to every packet for all systems. Median RTT was 92.5~ms (80--116~ms). Table~\ref{tab:real4g} gives the median time of a 20-round conversation over 3 repeats.
+
+\begin{table*}[!t]
+\caption{Median Time of a 20-Round Conversation Over Real 4G (3 Repeats)}
+\label{tab:real4g}
+\centering\footnotesize
+\begin{tabular}{|l|c|c|c|c|c|c|}
+\hline
+\textbf{Context} & \textbf{JSON-RPC} & \textbf{JSON-RPC+gzip} & \textbf{CBOR, no delta} & \textbf{JSON + delta} & \textbf{SayOnce} & \textbf{JSON-RPC / SayOnce}\\\hline
+10~KB & 3.09~s & 2.71~s & 6.60~s & 3.11~s & 4.09~s & 0.8\x\\\hline
+100~KB & 15.64~s & 7.81~s & 14.80~s & 3.95~s & 3.81~s & 4.1\x\\\hline
+\end{tabular}
+\end{table*}
+
+\begin{itemize}
+\item At 100~KB SayOnce finishes 4.1\x{} faster, more than the 4G emulator profile (1.9\x) or kernel netem (2.4\x) predicted. The real link has a higher RTT (92~ms against the profile's 60~ms) and a much slower, more variable uplink: JSON-RPC pushed its 2.17~MB of requests at an effective 0.7--1.3~Mbit/s, against the profile's 20~Mbit/s.
+\item At 10~KB there is no time gain. Twenty round trips of about 90~ms dominate, and the run-to-run variation of the mobile link (JSON-RPC 2.6--4.7~s) is larger than the difference; SayOnce's \code{HELLO} also adds one round trip. The byte saving still holds, but the time saving needs large contexts or slow links.
+\item JSON + delta is as fast as SayOnce, confirming the ablation: the gain comes from sending the context once.
+\end{itemize}
+
+\subsection{Wireshark Packet Capture}\label{sec:wireshark}
+To check our byte counts independently of our own code, we captured a 5-round conversation at 10~KB on the loopback interface with \code{tshark} (\path{scripts/capture_lo0.sh}) and inspected it in Wireshark~\cite{wireshark} (screenshots in \path{docs/assets/wireshark/}). Table~\ref{tab:wireshark} summarises what the capture shows, and Figs.~\ref{fig:wsjson}--\ref{fig:wsconv} show the screenshots.
+
+\begin{table}[!t]
+\caption{What Wireshark Shows for a 5-Round Conversation at 10~KB}
+\label{tab:wireshark}
+\centering\footnotesize
+\begin{tabular}{|>{\raggedright}p{0.27\columnwidth}|>{\raggedright}p{0.3\columnwidth}|>{\raggedright\arraybackslash}p{0.27\columnwidth}|}
+\hline
+\textbf{What Wireshark shows} & \textbf{JSON-RPC (port 51409)} & \textbf{SayOnce (port 51410)}\\\hline
+application bytes, whole conversation (Follow TCP Stream) & 60~kB & 5,028~B\\\hline
+TCP conversation, headers included (Statistics $\rightarrow$ Conversations) & 28 packets, 63~kB & 34 packets, 7~kB\\\hline
+first request & \code{POST /mcp}, \code{Content-Length: 10,801} & \code{HELLO}, 3,247~B (zstd)\\\hline
+each later request & 11,155 $\rightarrow$ 11,492 $\rightarrow$ 11,834 $\rightarrow$ 12,148~B & 142--153~B\\\hline
+each reply & 376~B & 245~B\\\hline
+readable content & system prompt and all tool definitions, again in every request & only the new step and the changed variable; the context is not seen again\\\hline
+\end{tabular}
+\end{table}
+
+The JSON-RPC requests grow by about 340 bytes per round (the history), but each one is 11--12~KB because the system prompt and the tool definitions are repeated. In the SayOnce stream the context appears once, as a compressed block, and every later message holds only the new step text and the changed variable. The capture shows 12\x{} fewer application bytes for this short conversation, in line with the harness's numbers for 5 rounds.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figs/ws_jsonrpc.png}
+\caption{JSON-RPC (port 51409), Follow TCP Stream. Each \code{POST /mcp} repeats the system prompt and every tool definition; the whole conversation is 60~kB.}
+\label{fig:wsjson}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figs/ws_sayonce.png}
+\caption{SayOnce (port 51410), Follow TCP Stream. The unreadable block at the top is the zstd-compressed \code{HELLO}; after it, each message holds only the new step and the changed variable. The whole conversation is 5,028 bytes.}
+\label{fig:wssay}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figs/ws_conv.png}
+\caption{Statistics $\rightarrow$ Conversations $\rightarrow$ TCP. Port 51409 (JSON-RPC): 28 packets, 63~kB; port 51410 (SayOnce): 34 packets, 7~kB. The other rows are the benchmark's control port 7480.}
+\label{fig:wsconv}
+\end{figure}
+
+%======================================================================
+\section{A 5G NR Uplink Simulated With NVIDIA Sionna}\label{sec:sionna}
+When the link profiles come from a physical-layer simulation of a 5G NR cell instead of hand-picked numbers, the gain is largest at the cell edge: 62\x{} at 100~KB for a cell-edge phone, 5.7\x{} for the median phone and 1.2\x{} for a good one.
+
+The profiles of Section~\ref{sec:results} (4G, 3G, EDGE) set a delay, a loss rate and a bit rate by hand. Here they are derived with NVIDIA Sionna~\cite{sionna} (version 2.2, PyTorch, open source) in three steps: a link-level simulation of the 5G NR uplink, a system-level model of a macro cell, and a mapping from a phone's uplink to the emulator of Section~\ref{sec:emul}. The uplink is the direction that matters, because the agent on the phone sends the large requests. The code is in \path{sionna_nr/}, the method and all assumptions in \path{docs/sionna-5g.md} and the results in \path{results/sionna_nr/}.
+
+\subsection{Link Level (Sionna PHY)}
+Complete 5G NR PUSCH slots are simulated end to end with Sionna's NR blocks: transport-block CRC and segmentation, 5G LDPC coding with rate matching, QAM mapping, DMRS pilots, the OFDM resource grid, a 3GPP TDL-C channel~\cite{tr38901} (300~ns delay spread, 3~km/h), LS channel estimation, LMMSE equalisation and LDPC decoding. The carrier is band n78 (3.5~GHz, 30~kHz subcarrier spacing); the UE sends one layer from one antenna and the gNB receives with two. For nine MCS values of TS~38.214 table~1~\cite{ts38214} (QPSK to 64-QAM) the transport-block error rate (TBLER) is measured against the SNR per resource element and receive antenna (Fig.~\ref{fig:bler}), with up to 1,000 blocks per point (500 for MCS 17--27, and MCS 22 left out, to keep the CPU run short). MCS 0--2 are left out because their code rate is below 1/5, the lowest rate Sionna's LDPC encoder supports.
+\begin{itemize}
+\item The SNR needed for 10\% TBLER rises from $-0.2$~dB (MCS 3, QPSK, rate 0.25) to 8.8~dB (MCS 14, 16-QAM) and 18.2~dB (MCS 24, 64-QAM, rate 0.75).
+\item MCS 27 (code rate 0.89) never falls below about 2\%: with one DMRS symbol and LS estimation its channel-estimation error does not shrink fast enough, so link adaptation picks MCS 24 for the best phones.
+\end{itemize}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figs/sionna_bler.png}
+\caption{Sionna PHY: TBLER of the 5G NR PUSCH over a TDL-C channel (3~km/h, 2 receive antennas, LS estimation) for nine MCS values. The 10\% TBLER target is reached at $-0.2$~dB for MCS 3 and at 18.2~dB for MCS 24 (\texttt{results/sionna\_nr/bler.csv}).}
+\label{fig:bler}
+\end{figure}
+
+\subsection{System Level (Sionna SYS)}
+Sionna's topology generator drops 2,000 phones (40 drops of 50) in one sector of a 3GPP UMa cell~\cite{tr38901} with a 500~m inter-site distance and 80\% of the phones indoors. Sionna's UMa channel model gives each phone's path loss, including shadow fading, outdoor-to-indoor penetration and the 38.901 antenna pattern of a 16-element gNB panel. For each phone, Sionna SYS sets the transmit power with open-loop uplink power control (TS~38.213~\cite{ts38213}, $P_0=-90$~dBm per PRB, $\alpha=1$, at most 23~dBm), the SNR follows from $-174$~dBm/Hz thermal noise and a 5~dB noise figure, and the extra array gain of the 16-element panel over the two simulated antennas (9~dB) is added; its extra diversity is not. Link adaptation picks the MCS with the highest goodput whose first-transmission TBLER is at most 10\%, and the scheduler gives the phone the allocation from 1 to 273 PRBs with the highest goodput. Goodput is the transport block size $\times$ $(1-\mathrm{TBLER})$ per 0.5~ms slot $\times$ 0.2, the uplink share of the TDD pattern DDDSU.
+
+The cell has no interference from neighbouring cells. 239 phones (11.9\%) cannot reach MCS 3 even on one PRB and are counted as being in outage; a real network would use MCS 0--2 or fall back to an LTE or low-band uplink for them. Among the served phones the uplink goodput spans three orders of magnitude (Fig.~\ref{fig:cdf}): 0.06~Mbit/s at the 10th percentile, 3.34~Mbit/s at the median and 76~Mbit/s at the 90th percentile. All percentiles in this section are of the 1,761 served phones; counting the phones in outage, the 10th-percentile phone sits at about the 21st percentile of the whole cell.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figs/sionna_cdf.png}
+\caption{Sionna SYS: uplink goodput of the 1,761 served phones in a 3GPP UMa cell (n78, 100~MHz, TDD DDDSU, 80\% indoor). The dashed lines mark the three phones used as link profiles (\texttt{results/sionna\_nr/ue\_links.csv}).}
+\label{fig:cdf}
+\end{figure}
+
+These three phones become link profiles for the emulator (Table~\ref{tab:nrprofiles}). The rate is the phone's uplink goodput; the emulator applies it in both directions, which slows the downlink of a real cell, but every system's replies are a few hundred bytes, so the times barely change. The one-way delay is 20~ms for the core network and the transport to the gateway (an assumption), plus half a TDD period waiting for the next uplink slot and the expected HARQ retransmissions. The loss is the residual after HARQ, which retransmits a failed transport block up to 4 times: $\mathrm{TBLER}^4$, at most $10^{-4}$. On a 5G link the air interface turns radio errors into a little delay, and TCP sees almost no loss.
+
+\begin{table}[!t]
+\caption{Link Profiles Derived With Sionna (Percentiles of the Served Phones)}
+\label{tab:nrprofiles}
+\centering\footnotesize
+\begin{tabular}{|l|c|c|c|}
+\hline
+ & \textbf{10th percentile} & \textbf{Median} & \textbf{90th percentile}\\\hline
+phone & indoor, 215~m & indoor, 133~m & indoor, 253~m\\\hline
+path loss & 141.7~dB & 124.7~dB & 100.2~dB\\\hline
+PRBs, MCS & 2, MCS 3 & 68, MCS 6 & 273, MCS 24\\\hline
+SNR, TBLER & 0.8~dB, 3.8\% & 2.5~dB, 9.4\% & 20.9~dB, 1.2\%\\\hline
+uplink rate & 0.058~Mbit/s & 3.34~Mbit/s & 76.1~Mbit/s\\\hline
+one-way delay & 21.4~ms & 21.5~ms & 21.3~ms\\\hline
+residual loss & $2\cdot10^{-6}$ & $8\cdot10^{-5}$ & $2\cdot10^{-8}$\\\hline
+\end{tabular}
+\end{table}
+
+\subsection{SayOnce Over the Derived Links}
+The five systems of Section~\ref{sec:time} ran the 20-round \code{mcp} workload over the three profiles, with the same harness and emulator (3 repeats; the emulator is deterministic and repeats differ by at most 7\%); JSON-RPC+dict was added in a later run with the same seed, in which gzip and SayOnce reproduced within 1\%. Table~\ref{tab:nrtime} gives the total times and Fig.~\ref{fig:nrtime} the ratios.
+
+\begin{table*}[!t]
+\caption{Total Time of a 20-Round Conversation Over the Sionna-Derived 5G NR Uplinks (Setup Included), Mean of 3 Runs}
+\label{tab:nrtime}
+\centering\footnotesize
+\begin{tabular}{|l|c|c|c|c|c|c|}
+\hline
+\textbf{System} & \textbf{10th pct., 10~KB} & \textbf{Median, 10~KB} & \textbf{90th pct., 10~KB} & \textbf{10th pct., 100~KB} & \textbf{Median, 100~KB} & \textbf{90th pct., 100~KB}\\\hline
+JSON-RPC & 40.4~s & 1.60~s & 0.95~s & 298.7~s & 6.23~s & 1.26~s\\\hline
+JSON-RPC+gzip & 13.9~s & 1.15~s & 0.93~s & 58.5~s & 2.07~s & 1.09~s\\\hline
+CBOR, no delta & 33.3~s & 1.49~s & 0.94~s & 247.3~s & 5.42~s & 1.27~s\\\hline
+JSON-RPC+dict & 4.00~s & 0.98~s & 0.93~s & 6.46~s & 1.15~s & 1.04~s\\\hline
+JSON + delta & 5.51~s & 1.03~s & 0.96~s & 18.5~s & 1.32~s & 1.04~s\\\hline
+SayOnce & 2.36~s & 0.99~s & 0.97~s & 4.82~s & 1.10~s & 1.04~s\\\hline
+JSON-RPC / SayOnce & 17.1\x & 1.6\x & 1.0\x & 61.9\x & 5.7\x & 1.2\x\\\hline
+\end{tabular}
+\end{table*}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figs/sionna_time.png}
+\caption{How many times longer a 20-round conversation takes with JSON-RPC than with SayOnce over the three Sionna-derived uplinks (\texttt{results/sionna\_nr/net.csv}).}
+\label{fig:nrtime}
+\end{figure}
+
+\begin{itemize}
+\item \emph{Cell edge.} For the 10th-percentile phone a 100~KB conversation takes about five minutes with JSON-RPC and 4.8~s with SayOnce (62\x); even gzip-compressed JSON-RPC needs about a minute (12\x{} SayOnce). At 10~KB the gain is still 17\x. This is also the only link where the stateful dictionary baseline falls behind SayOnce in time: 6.5~s against 4.8~s at 100~KB and 4.0~s against 2.4~s at 10~KB, because at 58~kbit/s its 600 extra bytes per round cost about 80~ms each.
+\item \emph{Median phone.} 5.7\x{} at 100~KB and 1.6\x{} at 10~KB, the same order as the emulated 3G profile of Section~\ref{sec:time}.
+\item \emph{Good phone.} At 76~Mbit/s the uplink is not the bottleneck: round trips dominate and every system takes about one second (1.0--1.2\x), as on the ideal link.
+\item \emph{Loss hardly matters on 5G.} HARQ hides almost every radio error from TCP, so the gain comes from the uplink rate, not from loss.
+\item \emph{Energy.} With the LTE parameters of Section~\ref{sec:energy} applied to these links (no comparable NR parameters are in the model), SayOnce saves 95\% of the radio energy of a cell-edge phone with back-to-back rounds and still 60\% with 15~s pauses; for the median phone 50\% and 5\%.
+\end{itemize}
+
+%======================================================================
+\section{Mobile Radio Energy}\label{sec:energy}
+Fewer bytes save battery only when transfer time dominates: on LTE SayOnce saves 40\% of radio energy when rounds follow each other, but only 4--8\% when the agent pauses 5--15~s between rounds.
+
+\subsection{Model}
+A phone's cellular radio has to be promoted to a connected state before it can send, and after the last packet it stays in a high-power tail state for several seconds in case more data comes. We put every emulated run through this state machine (\path{src/sayonce/bench/energy.py}) with the parameters measured by Huang et al.~\cite{huang}, listed in Table~\ref{tab:rrc}.
+
+\begin{table}[!t]
+\caption{Radio Power Model Parameters~\cite{huang}}
+\label{tab:rrc}
+\centering\footnotesize
+\begin{tabular}{|c|>{\raggedright}p{0.36\columnwidth}|>{\raggedright}p{0.2\columnwidth}|>{\raggedright\arraybackslash}p{0.2\columnwidth}|}
+\hline
+\textbf{Radio} & \textbf{Transfer power} & \textbf{Promotion} & \textbf{Tail}\\\hline
+LTE & 438~mW/Mbps up, 52~mW/Mbps down, + 1,288~mW & 1,211~mW for 0.26~s & 1,060~mW for 11.6~s\\\hline
+3G & 869~mW/Mbps up, 122~mW/Mbps down, + 818~mW & 659~mW for 0.58~s & 804~mW for 8.1~s\\\hline
+\end{tabular}
+\end{table}
+
+A round of duration $d$ costs $\alpha_\mathrm{up} \times (\text{Mbit sent}) + \alpha_\mathrm{down} \times (\text{Mbit received}) + \beta \times d$. If the next round starts within the tail time, the radio stays connected and pays tail power for the gap; otherwise it pays the full tail, goes idle and pays a new promotion. The gap between rounds (the agent or its LLM thinking) is a parameter, since the harness sends rounds back to back. EDGE uses the 3G values, as the paper gives none for it. For 3G we model the DCH tail only; the paper's additional FACH tail (601~mW for 0.8~s) is left out, which lowers 3G and EDGE tail energy by the same amount for every protocol.
+
+\subsection{Results}
+Fig.~\ref{fig:energy} shows the saving as a function of the gap between rounds, and Table~\ref{tab:energy} gives selected values.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figs/energy.png}
+\caption{On LTE the energy saving falls from 40\% to 4--8\% once rounds are seconds apart. Radio energy SayOnce saves against JSON-RPC per 20-round session, 100~KB context (\texttt{results/final\_mcp/energy/energy.csv}; RRC model~\cite{huang} on the emulated runs, 100~KB, 20 rounds).}
+\label{fig:energy}
+\end{figure}
+
+\begin{table}[!t]
+\caption{Radio Energy per 20-Round Session, 100~KB Context}
+\label{tab:energy}
+\centering\footnotesize
+\begin{tabular}{|l|c|c|c|c|}
+\hline
+\textbf{Network} & \textbf{Gap} & \textbf{JSON-RPC} & \textbf{SayOnce} & \textbf{Saving}\\\hline
+4G (LTE) & 0~s & 24.2~J & 14.6~J & 40\%\\\hline
+4G (LTE) & 5~s & 124.9~J & 115.3~J & 8\%\\\hline
+4G (LTE) & 15~s & 263.4~J & 253.7~J & 4\%\\\hline
+EDGE & 5~s & 177.0~J & 89.8~J & 49\%\\\hline
+\end{tabular}
+\end{table}
+
+Between rounds the LTE radio waits in its 1.06~W tail state (a full tail costs about 12~J), the same for every protocol, so once rounds are a few seconds apart it dwarfs the transfer energy (2.0~J for SayOnce, 11.6~J for JSON-RPC over the whole session). On slow links the transfer itself is long, and the saving stays large. For battery life on fast networks, batching rounds or keeping them close together matters as much as the protocol; for slow or congested links, sending fewer bytes is what saves energy.
+
+%======================================================================
+\section{Discussion}\label{sec:disc}
+The answer to the research question is yes for bytes and wire tokens, partly for time, and no for the tokens the model reads; keeping state is what buys the gain, and it brings its own costs.
+
+\subsection{Answering the Research Question}
+\begin{itemize}
+\item \emph{Bytes: yes.} 27--147\x{} fewer than JSON-RPC and 10--29\x{} fewer than JSON-RPC+gzip after 50 rounds, growing with context size and conversation length. A Wireshark capture confirms the counts independently.
+\item \emph{Wire tokens: yes.} 21--43\x{} fewer tokens of information cross the link, because the context is not repeated.
+\item \emph{LLM tokens: no.} The receiving model reads the same prompt in every protocol. SayOnce only keeps the prefix stable (97\% cacheable), which a careful JSON sender can also do.
+\item \emph{Time: when the link is the bottleneck.} 2--12\x{} shorter conversations at 100~KB on emulated 4G--EDGE, 4.1\x{} on a real 4G link, and on a 5G NR uplink simulated with Sionna 5.7\x{} for the median phone and up to 62\x{} at the cell edge; no gain when round trips dominate (small contexts, a fast uplink, no loss).
+\item \emph{Energy: partly.} 40\% less radio energy on LTE with back-to-back rounds, 4--8\% with pauses of 5--15~s, and 14--87\% on 3G and EDGE depending on the pauses.
+\end{itemize}
+
+\subsection{Where SayOnce Fits}
+SayOnce is not a replacement for MCP: MCP already fetches tool definitions once. It fits links where a stateless receiver forces the context to be re-sent: agent-to-agent delegation (where A2A defines no shared state) and a device-to-gateway link, where a phone keeps a SayOnce session with a gateway in the data centre and the gateway makes the stateless LLM calls. The slow, metered, battery-powered hop then carries only deltas.
+
+It also complements provider features rather than competing with them. Server-side conversation state (OpenAI's \code{previous\_response\_id}~\cite{oaistate}) saves upload bytes on one provider's API only, and earlier input tokens are still billed. Prompt caching cuts token cost (Anthropic bills cache reads at 0.1\x{} the base input price, less on some newer models~\cite{anthcache}; OpenAI caches prompts of 1,024 tokens or more automatically~\cite{oaicache}) but not bytes. SayOnce works on any link and keeps the prefix stable, so the two combine.
+
+The closest standard alternative is HTTP Compression Dictionary Transport (RFC 9842)~\cite{rfc9842}, which uses an earlier version of a resource as the compression dictionary for the next one. Our \code{jsonrpc-dict} baseline (Section~\ref{sec:dict}) shows that, applied to JSON-RPC with the previous message as dictionary, it recovers most of the byte saving and all of the time saving on the emulated links without a new protocol. It needs both ends to keep the dictionary, which is the same statefulness SayOnce makes explicit; SayOnce adds versioning, a hash check on every message, recovery, and 1.8--2.6\x{} fewer bytes from leaner framing.
+
+\subsection{Security Considerations}
+SayOnce v0.1 has no authentication or encryption. A deployment would need the following.
+\begin{itemize}
+\item \emph{Run over TLS 1.3 or QUIC.} The handshake is paid once per long session. Each TLS 1.3~\cite{tls13} record adds about 22 bytes (5-byte header, 1-byte content type, 16-byte AEAD tag): large relative to SayOnce's 150--250-byte messages, but small in absolute terms and the same for every protocol, so the comparison holds.
+\item \emph{Compression side channels.} CRIME (2012)~\cite{crime} and BREACH (2013)~\cite{breach} showed that compressing secrets together with attacker-influenced data, then encrypting, leaks the secret through the ciphertext length. SayOnce compresses the \code{HELLO} context, and every delta's size reveals how much the context changed. If a context mixes secrets with text an attacker can influence (web pages, user input, tool output), those segments should be sent uncompressed or messages padded.
+\item \emph{Per-session state.} The server stores the whole context of every session (up to 100~KB in our tests). An unauthenticated client could open many sessions and exhaust memory, so a server needs authentication before \code{HELLO}, per-client session limits, a maximum context size and eviction; an evicted session recovers through \code{RESYNC}. Stateful sessions also need sticky load balancing or a shared session store, the opposite trade-off to MCP's recent move to stateless servers.
+\item \emph{Integrity.} The 8-byte context hash detects accidental divergence, not attacks; with TLS the transport provides integrity.
+\end{itemize}
+
+%======================================================================
+\section{Limitations and Future Work}\label{sec:limits}
+The byte and token counts are exact for the messages we send; the time and energy results rest on a mock model, emulated or single-site networks and a published power model.
+
+\subsection{Limitations}
+\begin{itemize}
+\item \emph{Mock LLM.} Answers are generated deterministically, not by a real model; a real model's replies would be longer and vary. Byte and token counts of the protocol itself are unaffected, and LLM cost is computed from token counts with example prices, not billed.
+\item \emph{Networks.} The main time results come from an in-process emulator without a congestion window. Kernel \code{tc netem} agrees for SayOnce within 1--18\% and shows larger JSON-RPC penalties under loss, and it ran in a Docker VM on macOS. The real 4G test is one phone, one operator, one location and one afternoon, and it went through a Tailscale tunnel.
+\item \emph{Energy.} Computed from measured bytes and times with 2012 LTE/3G parameters, not measured with a power meter; 5G NR uses different, network-configured timers. The time between rounds is a parameter.
+\item \emph{Simulated 5G NR.} One sector without inter-cell interference (optimistic at the cell edge), no MCS 0--2, uplink MIMO or LTE fallback (pessimistic), two simulated receive antennas plus array gain, and a constant delay: scheduling jitter and a moving phone are not modelled.
+\item \emph{Baselines.} The stateful dictionary baseline runs over HTTP/1.1, whose uncompressed headers favour SayOnce per round; with HTTP/2 or HTTP/3 header compression the byte gap would shrink.
+\item \emph{Transport.} TCP only; QUIC (no head-of-line blocking across streams, 0-RTT resumption) was not evaluated.
+\item \emph{Workloads.} Two workloads with one task shape (repeated requests to one worker, one variable changed per round). Contexts that change heavily every round would shrink the delta advantage.
+\item \emph{Protocol scope.} Two parties per session, strictly request/response, a dictionary fixed for the whole session, and no security layer.
+\end{itemize}
+
+\subsection{Future Work}
+\begin{enumerate}
+\item A real-LLM test: run the worker on a real model API to measure actual billed tokens, cache hits and end-to-end latency.
+\item The dictionary baseline over HTTP/2 and HTTP/3 with header compression, to measure the remaining framing gap.
+\item QUIC transport and TLS 1.3, with the overhead and the compression-side-channel mitigations measured.
+\item More real-network measurements: several operators, real 5G, moving users (for example a Sionna RT ray-traced trace along a walk), and an on-device power meter.
+\item Protocol extensions: multi-party sessions, concurrent requests, a dictionary that can grow during a session, and an A2A or MCP binding so existing agents can adopt SayOnce on one hop.
+\end{enumerate}
+
+%======================================================================
+\section{Conclusion}\label{sec:concl}
+Sharing the context once and sending only changes cuts the bytes of a 50-round agent conversation by up to 147\x, and on slow mobile links that turns into conversations up to 12\x{} shorter. SayOnce achieves this with a small protocol: CBOR frames, four intents, a versioned context with hash-checked deltas, and resynchronisation that repaired every injected fault for about one compressed context. The ablation shows where the gain comes from: sending the context once gives 9--35\x, binary encoding adds 1.5--3\x{} on top of it, and compressing the one-time \code{HELLO} helps large contexts. A stateful baseline with RFC~9842 dictionary compression agrees: shared state recovers most of the saving even over HTTP, and SayOnce's leaner framing adds 1.8--2.6\x.
+
+The evaluation also shows the limits. The model still reads the full prompt, so token cost is a matter of prompt caching, which SayOnce supports but does not replace. Time gains need large contexts or slow links: on a real 4G link SayOnce was 4.1\x{} faster at 100~KB and no faster at 10~KB. On fast networks the radio's tail state, not the transfer, decides battery use. Kernel netem, a real 4G link and a Wireshark capture all agree with the emulated results, and where they differ the real network favours SayOnce more. A 5G NR uplink simulated with Sionna shows who gains most: a phone at the cell edge, where a 100~KB conversation takes 4.8~s instead of five minutes.
+
+For agents on phones, vehicles and edge devices, the hop that should carry only deltas is the slow, metered, battery-powered one; SayOnce shows that a stateful application-layer protocol can make that hop an order of magnitude cheaper.
+
+%======================================================================
+\appendix[Reproducing the Results]
+Everything is in \url{https://github.com/fatiheogan/sayonce-protocol}; each result folder has a README with its exact command, and each CSV a \code{.meta.json} with versions and arguments.
+
+\begin{lstlisting}
+git clone https://github.com/fatiheogan/sayonce-protocol
+cd sayonce-protocol
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+pytest                      # 159 tests
+python examples/demo.py --rounds 10 --context-kb 20
+                            # two agents, bytes per round
+
+# Section VII: bytes, tokens, ablation, cost, time, recovery
+python -m sayonce.bench.harness --workload mcp \
+    --context-kb 1 10 50 100 --rounds 50 --repeats 3 \
+    --out results/final_mcp/sweep.csv
+python -m sayonce.bench.harness --workload mcp \
+    --systems jsonrpc jsonrpc-gzip cbor-full json-delta sayonce \
+    --context-kb 10 100 --rounds 20 --repeats 5 \
+    --network ideal 4g 3g edge --out results/final_mcp/net.csv
+python -m sayonce.bench.faults --workload mcp \
+    --context-kb 10 100 --rounds 50 --fault-every 10 \
+    --network ideal 3g --out results/final_mcp/faults.csv
+
+# Section VIII: kernel netem
+# (Linux/WSL2: scripts/netem_validate.sh; macOS: Docker)
+scripts/netem_docker.sh
+# Section VIII: two computers (server, then client
+# on the other machine)
+python -m sayonce.bench.remote serve
+python -m sayonce.bench.remote run --host <server address> \
+    --label 4g --out results/real/remote_4g.csv
+# Section VIII: packet capture for Wireshark
+scripts/capture_lo0.sh
+
+# Section VII-D: stateful dictionary baseline
+python -m sayonce.bench.harness --workload mcp \
+    --systems jsonrpc jsonrpc-gzip jsonrpc-zstd \
+    jsonrpc-dict json-delta sayonce \
+    --context-kb 1 10 50 100 --rounds 50 --repeats 3 \
+    --out results/stateful_baseline/sweep.csv
+
+# Section IX: 5G NR uplink with NVIDIA Sionna
+# (pip install -e ".[sionna]", Python 3.11+, PyTorch)
+python sionna_nr/link_level.py --out results/sionna_nr/bler.csv
+python sionna_nr/system_level.py \
+    --bler results/sionna_nr/bler.csv --out results/sionna_nr
+python sionna_nr/run_sayonce.py --repeats 3 \
+    --profiles results/sionna_nr/profiles.json \
+    --out results/sionna_nr/net.csv
+python sionna_nr/analyze.py --dir results/sionna_nr
+
+# Section X: radio energy
+python -m sayonce.bench.energy results/final_mcp/net.csv \
+    --out results/final_mcp/energy
+\end{lstlisting}
+
+The result folders are listed in Table~\ref{tab:folders}.
+
+\begin{table}[!t]
+\caption{Result Folders}
+\label{tab:folders}
+\centering\footnotesize
+\begin{tabular}{|>{\raggedright}p{0.3\columnwidth}|>{\raggedright\arraybackslash}p{0.58\columnwidth}|}
+\hline
+\textbf{Folder} & \textbf{Contents}\\\hline
+\path{results/final_mcp/} & real MCP tools: sweep, network profiles, proposal grid, faults, analysis tables and figures, energy\\\hline
+\path{results/final/} & the same experiments on the generated workload\\\hline
+\path{results/real/} & kernel netem and emulator runs, \path{validation.md}, real 4G run, packet capture\\\hline
+\path{results/stateful_baseline/} & RFC 9842 dictionary baseline: sweep, emulated links, Sionna profiles, analysis\\\hline
+\path{results/sionna_nr/} & Sionna 5G NR: TBLER curves, 2000-phone cell, link profiles, SayOnce runs, figures\\\hline
+\path{docs/} & protocol specification, real-network guide, Sionna method, discussion, Wireshark screenshots, interactive protocol-stack page\\\hline
+\end{tabular}
+\end{table}
+
+%======================================================================
+\begin{thebibliography}{99}
+\bibitem{mcp} Model Context Protocol, ``Specification, revision 2026-07-28: Tools; Streamable HTTP transport,'' 2026. [Online]. Available: \url{https://modelcontextprotocol.io/specification/latest}
+\bibitem{a2a} A2A Project, ``Agent2Agent (A2A) protocol specification.'' [Online]. Available: \url{https://github.com/a2aproject/A2A}
+\bibitem{oaistate} OpenAI, ``Conversation state,'' Responses API documentation. [Online]. Available: \url{https://developers.openai.com/docs/guides/conversation-state}
+\bibitem{hpack} R. Peon and H. Ruellan, ``HPACK: Header compression for HTTP/2,'' IETF, RFC 7541, May 2015.
+\bibitem{qpack} C. Krasic, M. Bishop, and A. Frindell, ``QPACK: Field compression for HTTP/3,'' IETF, RFC 9204, Jun. 2022.
+\bibitem{rfc9842} P. Meenan and Y. Weiss, ``Compression dictionary transport,'' IETF, RFC 9842, 2025. [Online]. Available: \url{https://www.rfc-editor.org/rfc/rfc9842}
+\bibitem{cbor} C. Bormann and P. Hoffman, ``Concise Binary Object Representation (CBOR),'' IETF, RFC 8949, Dec. 2020.
+\bibitem{zstd} Y. Collet and M. Kucherawy, ``Zstandard compression and the `application/zstd' media type,'' IETF, RFC 8878, Feb. 2021.
+\bibitem{anthcache} Anthropic, ``Prompt caching,'' Claude Developer Platform documentation. [Online]. Available: \url{https://platform.claude.com/docs/en/build-with-claude/prompt-caching}
+\bibitem{oaicache} OpenAI, ``Prompt caching,'' API documentation. [Online]. Available: \url{https://developers.openai.com/api/docs/guides/prompt-caching}
+\bibitem{netem} ``tc-netem(8)---Network emulator,'' Linux manual page. [Online]. Available: \url{https://man7.org/linux/man-pages/man8/tc-netem.8.html}
+\bibitem{blake2} M.-J. Saarinen and J.-P. Aumasson, ``The BLAKE2 cryptographic hash and message authentication code (MAC),'' IETF, RFC 7693, Nov. 2015.
+\bibitem{wireshark} Wireshark Foundation, ``Wireshark user's guide, version 4.6.'' [Online]. Available: \url{https://www.wireshark.org/docs/}
+\bibitem{sionna} J. Hoydis, S. Cammerer, F. Ait Aoudia, A. Vem, N. Binder, G. Marcus, and A. Keller, ``Sionna: An open-source library for next-generation physical layer research,'' arXiv:2203.11854, 2022. Software: Sionna 2.2. [Online]. Available: \url{https://developer.nvidia.com/sionna}
+\bibitem{tr38901} 3GPP, ``Study on channel model for frequencies from 0.5 to 100 GHz,'' 3rd Generation Partnership Project, Tech. Rep. TR 38.901.
+\bibitem{ts38214} 3GPP, ``NR; Physical layer procedures for data,'' 3rd Generation Partnership Project, Tech. Spec. TS 38.214.
+\bibitem{ts38213} 3GPP, ``NR; Physical layer procedures for control,'' 3rd Generation Partnership Project, Tech. Spec. TS 38.213.
+\bibitem{huang} J. Huang, F. Qian, A. Gerber, Z. M. Mao, S. Sen, and O. Spatscheck, ``A close examination of performance and power characteristics of 4G LTE networks,'' in \emph{Proc. 10th Int. Conf. Mobile Syst., Appl., Services (MobiSys)}, Low Wood Bay, U.K., 2012, pp. 225--238.
+\bibitem{tls13} E. Rescorla, ``The Transport Layer Security (TLS) protocol version 1.3,'' IETF, RFC 8446, Aug. 2018.
+\bibitem{crime} J. Rizzo and T. Duong, ``The CRIME attack,'' presented at Ekoparty Security Conf., Buenos Aires, Argentina, 2012.
+\bibitem{breach} Y. Gluck, N. Harris, and A. Prado, ``BREACH: Reviving the CRIME attack,'' presented at Black Hat USA, Las Vegas, NV, USA, 2013.
+\end{thebibliography}
+
+\end{document}

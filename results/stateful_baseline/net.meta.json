@@ -1,0 +1,54 @@
+{
+  "args": {
+    "systems": [
+      "jsonrpc",
+      "jsonrpc-gzip",
+      "jsonrpc-dict",
+      "json-delta",
+      "sayonce"
+    ],
+    "context_kb": [
+      10,
+      100
+    ],
+    "rounds": 20,
+    "repeats": 5,
+    "workload": "mcp",
+    "seed": 0,
+    "external_netem": false,
+    "out": "results/stateful_baseline/net.csv"
+  },
+  "systems": [
+    "jsonrpc",
+    "jsonrpc-gzip",
+    "jsonrpc-dict",
+    "json-delta",
+    "sayonce"
+  ],
+  "tokenizer": "o200k_base",
+  "python": "3.13.18",
+  "platform": "Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39",
+  "started": "2026-12-04T15:08:06",
+  "duration_s": 1353.7,
+  "networks": [
+    {
+      "delay_ms": 30,
+      "loss": 0.01,
+      "bandwidth_mbps": 20,
+      "name": "4g"
+    },
+    {
+      "delay_ms": 75,
+      "loss": 0.02,
+      "bandwidth_mbps": 2,
+      "name": "3g"
+    },
+    {
+      "delay_ms": 150,
+      "loss": 0.02,
+      "bandwidth_mbps": 0.2,
+      "name": "edge"
+    }
+  ],
+  "emulation": "in-process proxy (sayonce.bench.netem)"
+}

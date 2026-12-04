@@ -62,7 +62,7 @@ RADIOS = {
 # Which radio a harness network profile runs on.
 NETWORK_RADIO = {"4g": "lte", "3g": "3g", "edge": "3g", "wifi": "wifi", "lan": "wifi"}
 
-SYSTEM_ORDER = ["jsonrpc", "jsonrpc-gzip", "jsonrpc-zstd", "cbor-full", "json-delta", "sayonce-raw", "sayonce"]
+SYSTEM_ORDER = ["jsonrpc", "jsonrpc-gzip", "jsonrpc-zstd", "jsonrpc-dict", "cbor-full", "json-delta", "sayonce-raw", "sayonce"]
 
 
 @dataclass

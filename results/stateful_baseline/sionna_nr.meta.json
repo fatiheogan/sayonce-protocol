@@ -1,0 +1,53 @@
+{
+  "args": {
+    "profiles": "results/sionna_nr/profiles.json",
+    "out": "results/stateful_baseline/sionna_nr.csv",
+    "systems": [
+      "jsonrpc-gzip",
+      "jsonrpc-dict",
+      "sayonce"
+    ],
+    "context_kb": [
+      10,
+      100
+    ],
+    "rounds": 20,
+    "repeats": 3,
+    "workload": "mcp",
+    "gaps": [
+      0,
+      2,
+      5,
+      15
+    ],
+    "only": null,
+    "no_energy": true,
+    "merge": null
+  },
+  "networks": [
+    {
+      "delay_ms": 21.35,
+      "loss": 2.05e-06,
+      "bandwidth_mbps": 0.0585,
+      "name": "nr-p10"
+    },
+    {
+      "delay_ms": 21.51,
+      "loss": 7.88e-05,
+      "bandwidth_mbps": 3.3419,
+      "name": "nr-p50"
+    },
+    {
+      "delay_ms": 21.28,
+      "loss": 2.14e-08,
+      "bandwidth_mbps": 76.1177,
+      "name": "nr-p90"
+    }
+  ],
+  "emulation": "in-process proxy (sayonce.bench.netem)",
+  "link_profiles": "Sionna 5G NR uplink (sionna_nr/system_level.py)",
+  "python": "3.13.18",
+  "platform": "Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39",
+  "started": "2026-12-04T14:52:44",
+  "duration_s": 314.3
+}

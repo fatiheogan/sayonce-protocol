@@ -21,7 +21,9 @@ Instructor: Prof. Dr. Hasari Çelebi
 
 ## Final report and presentation
 
-- Report (IEEE format, 14 pages): [docs/SayOnce_Final_Report.pdf](docs/SayOnce_Final_Report.pdf)
+- Report (IEEE journal format, 15 pages): [docs/SayOnce_Final_Report.pdf](docs/SayOnce_Final_Report.pdf)
+- Conference paper (IEEE conference format, 6 pages): [docs/SayOnce_Conference_Paper.pdf](docs/SayOnce_Conference_Paper.pdf)
+- LaTeX sources of both (Overleaf-ready): [docs/latex/](docs/latex)
 - Slides: [PDF](docs/SayOnce_Final_Presentation.pdf) · [PowerPoint, with speaker notes](docs/SayOnce_Final_Presentation.pptx)
 - Proposal: [docs/SayOnce_Project_Proposal.pdf](docs/SayOnce_Project_Proposal.pdf)
 
@@ -34,6 +36,7 @@ with JSON-RPC over HTTP (MCP/A2A style). Details and all tables are in the repor
 |---|---|
 | Bytes on the wire (50 rounds) | **27–147× fewer** than JSON-RPC and **10–29× fewer** than gzip-compressed JSON-RPC (1–100 KB context). At 100 KB: 5.67 MB → 38.5 KB. |
 | Where the gain comes from | Sending the context once (delta) gives 9–35×; binary encoding alone about 15 %, but 1.5–3× on top of delta. |
+| Against standard HTTP with shared state (RFC 9842 dictionary compression) | It recovers most of the gain (10–83× fewer bytes than JSON-RPC); SayOnce still sends **1.8–2.6× fewer bytes**, mostly HTTP headers. Same time on emulated links, 1.3–1.7× faster at the 5G cell edge. |
 | Tokens | 21–43× fewer tokens cross the link. The receiving model still reads the same prompt; 97 % of it is a cacheable prefix. |
 | Time, emulated links (20 rounds, 100 KB) | 2.1× faster on 4G, 3.8× on 3G, **12.3× on EDGE**. |
 | Time, real 4G (phone hotspot) | **4.1× faster** at 100 KB; no gain at 10 KB, where round trips dominate. |
@@ -78,13 +81,14 @@ Agent A (client)                                        Agent B (server)
 | Baselines | Parameters | Metrics |
 |---|---|---|
 | JSON-RPC/HTTP (MCP/A2A style) | rounds: 1–50 | bytes on the wire |
-| JSON + gzip/zstd | context: 1–100 KB | LLM tokens |
+| JSON + gzip/zstd; JSON + RFC 9842 dictionary | context: 1–100 KB | LLM tokens |
 | Binary only (no delta) | loss: 0–5%, delay: 50–200 ms (`tc netem`) | latency, CPU |
 
 Contexts come in two workloads: generated text (`travel`) and the real tool
 definitions of 12 public MCP servers (`mcp`, see
 [benchmarks/README.md](benchmarks/README.md#workloads)). Results are in
-`results/final/` and `results/final_mcp/`. Real-network checks (kernel
+`results/final/` and `results/final_mcp/`; the stateful RFC 9842 baseline in
+[`results/stateful_baseline/`](results/stateful_baseline/README.md). Real-network checks (kernel
 `tc netem`, two computers over 4G) are described in
 [docs/real-network.md](docs/real-network.md); radio energy on a phone
 (LTE/3G RRC model) in [benchmarks/README.md](benchmarks/README.md); positioning
@@ -122,7 +126,7 @@ sionna_nr/           5G NR uplink simulation with NVIDIA Sionna (PHY + SYS) feed
 scripts/, docker/    kernel tc netem, packet capture, MCP tool capture
 examples/            runnable demos (demo.py, live.py)
 tests/               unit tests
-docs/                report, slides, proposal, protocol spec, discussion, Sionna method
+docs/                report, conference paper, LaTeX sources, slides, proposal, protocol spec, discussion, Sionna method
 ```
 
 ## Getting started

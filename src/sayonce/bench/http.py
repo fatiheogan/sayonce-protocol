@@ -9,7 +9,9 @@ which is the favourable case for HTTP.
 from __future__ import annotations
 
 import asyncio
+import base64
 import gzip
+import hashlib
 from dataclasses import dataclass
 from email.utils import formatdate
 from typing import Awaitable, Callable
@@ -75,6 +77,69 @@ def decompress(data: bytes, encoding: str | None) -> bytes:
     raise ValueError(f"unknown encoding {encoding!r}")
 
 
+# ----------------------------------------------------------------- dictionary compression (RFC 9842 style)
+#
+# Encoding "dcz" models HTTP Compression Dictionary Transport (RFC 9842) applied to
+# every message in both directions: the previous message of the same direction on
+# the connection is the compression dictionary of the next one. A dcz body is the
+# 8-byte dcz magic, the 32-byte SHA-256 of the dictionary and a zstd stream that
+# uses the dictionary as raw content (RFC 9842, section 5). The receiver must keep
+# the same previous message to decode, so the baseline is stateful like SayOnce.
+# The first message of each direction has no dictionary and is sent as plain zstd.
+# Requests carry "Available-Dictionary: :<base64 SHA-256>:" for the previous
+# response, as an RFC 9842 client does.
+
+DCZ_MAGIC = bytes.fromhex("5e2a4d1820000000")
+DCZ_LEVEL = 3  # same level as the jsonrpc-zstd baseline
+
+
+def _sha256(data: bytes) -> bytes:
+    return hashlib.sha256(data).digest()
+
+
+def sf_binary(digest: bytes) -> str:
+    """Structured-field byte sequence, as used in Available-Dictionary."""
+    return ":" + base64.b64encode(digest).decode() + ":"
+
+
+def dcz_compress(data: bytes, dictionary: bytes) -> bytes:
+    if zstandard is None:
+        raise RuntimeError("pip install zstandard to use the dictionary baseline")
+    d = zstandard.ZstdCompressionDict(dictionary, dict_type=zstandard.DICT_TYPE_RAWCONTENT)
+    body = zstandard.ZstdCompressor(level=DCZ_LEVEL, dict_data=d).compress(data)
+    return DCZ_MAGIC + _sha256(dictionary) + body
+
+
+def dcz_decompress(data: bytes, dictionary: bytes | None) -> bytes:
+    if data[:8] != DCZ_MAGIC:
+        raise ValueError("not a dcz body")
+    if dictionary is None or data[8:40] != _sha256(dictionary):
+        raise ValueError("dcz body was compressed with a dictionary the receiver does not have")
+    d = zstandard.ZstdCompressionDict(dictionary, dict_type=zstandard.DICT_TYPE_RAWCONTENT)
+    return zstandard.ZstdDecompressor(dict_data=d).decompress(data[40:])
+
+
+class DictState:
+    """Previous message per direction on one connection (the dictionaries)."""
+
+    def __init__(self) -> None:
+        self.sent: bytes | None = None
+        self.received: bytes | None = None
+
+    def encode(self, body: bytes) -> tuple[bytes, str]:
+        if self.sent is None:
+            out, enc = compress(body, "zstd"), "zstd"
+        else:
+            out, enc = dcz_compress(body, self.sent), "dcz"
+        self.sent = body
+        return out, enc
+
+    def decode(self, payload: bytes, encoding: str | None) -> bytes:
+        body = dcz_decompress(payload, self.received) if encoding == "dcz" else decompress(payload, encoding)
+        self.received = body
+        return body
+
+
 # ----------------------------------------------------------------- wire helpers
 
 
@@ -106,6 +171,7 @@ class HttpClient:
     def __init__(self, host: str, port: int, encoding: str | None = None):
         self.host, self.port, self.encoding = host, port, encoding
         self.stats = HttpStats()
+        self.dict_state = DictState() if encoding == "dcz" else None
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
 
@@ -115,10 +181,18 @@ class HttpClient:
     async def post(self, path: str, body: bytes, extra_headers: dict[str, str] | None = None) -> tuple[int, bytes]:
         assert self._reader and self._writer, "call connect() first"
         headers = {"Host": f"{self.host}:{self.port}", **CLIENT_HEADERS, **(extra_headers or {})}
-        if self.encoding:
+        if self.dict_state is not None:
+            payload, enc = self.dict_state.encode(body)
+            headers["Content-Encoding"] = enc
+            headers["Accept-Encoding"] = "dcz, zstd"
+            if self.dict_state.received is not None:
+                headers["Available-Dictionary"] = sf_binary(_sha256(self.dict_state.received))
+        elif self.encoding:
             headers["Content-Encoding"] = self.encoding
             headers["Accept-Encoding"] = self.encoding
-        payload = compress(body, self.encoding)
+            payload = compress(body, self.encoding)
+        else:
+            payload = body
         data, head_len = _build(f"POST {path} HTTP/1.1", headers, payload)
         self._writer.write(data)
         await self._writer.drain()
@@ -129,6 +203,8 @@ class HttpClient:
         self.stats.header_bytes_received += rhead_len
         self.stats.body_bytes_received += len(rbody)
         status = int(start.split(" ", 2)[1])
+        if self.dict_state is not None:
+            return status, self.dict_state.decode(rbody, rheaders.get("content-encoding"))
         return status, decompress(rbody, rheaders.get("content-encoding"))
 
     async def close(self) -> None:
@@ -167,6 +243,7 @@ class HttpServer:
 
     async def _on_connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._writers.add(writer)
+        dict_state: DictState | None = None  # created when the client first sends dictionary-compressed bodies
         try:
             while True:
                 try:
@@ -175,9 +252,20 @@ class HttpServer:
                     return
                 path = start.split(" ")[1]
                 encoding = headers.get("content-encoding")
-                status, out, extra = await self.route(path, headers, decompress(body, encoding))
+                dictionary_mode = encoding == "dcz" or "dcz" in headers.get("accept-encoding", "")
+                if dictionary_mode and dict_state is None:
+                    dict_state = DictState()
+                if dict_state is not None:
+                    status, out, extra = await self.route(path, headers, dict_state.decode(body, encoding))
+                else:
+                    status, out, extra = await self.route(path, headers, decompress(body, encoding))
                 rheaders = {"Date": formatdate(usegmt=True), **SERVER_HEADERS, **extra}
-                if encoding:
+                if dict_state is not None:
+                    out, renc = dict_state.encode(out)
+                    rheaders["Content-Encoding"] = renc
+                    if renc == "dcz":
+                        rheaders["Vary"] = "Accept-Encoding, Available-Dictionary"
+                elif encoding:
                     rheaders["Content-Encoding"] = encoding
                     out = compress(out, encoding)
                 reason = {200: "OK", 400: "Bad Request", 404: "Not Found", 409: "Conflict"}.get(status, "OK")

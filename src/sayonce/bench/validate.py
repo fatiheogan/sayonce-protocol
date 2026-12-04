@@ -22,7 +22,7 @@ import statistics
 from collections import defaultdict
 from pathlib import Path
 
-ORDER = ["jsonrpc", "jsonrpc-gzip", "jsonrpc-zstd", "cbor-full", "json-delta", "sayonce-raw", "sayonce"]
+ORDER = ["jsonrpc", "jsonrpc-gzip", "jsonrpc-zstd", "jsonrpc-dict", "cbor-full", "json-delta", "sayonce-raw", "sayonce"]
 
 
 def load(paths: list[str]) -> dict[tuple[str, int, str], list[float]]:

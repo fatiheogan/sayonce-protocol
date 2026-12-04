@@ -66,7 +66,7 @@ LLM input tokens are identical for every protocol in our results
 | technique | idea | relation to SayOnce |
 |---|---|---|
 | HPACK (RFC 7541, HTTP/2), QPACK (RFC 9204, HTTP/3) | both ends keep a dynamic table of previously sent headers and send indices instead of repeating them | the same principle (shared state, send references), applied to HTTP headers; SayOnce applies it to the application payload |
-| Compression Dictionary Transport (RFC 9842, Sept 2025) | an earlier version of a resource is used as the compression dictionary for the next one (delta compression over HTTP, Brotli/Zstandard) | the closest standard alternative: a JSON-RPC sender using the previous request as dictionary would recover much of the delta gain without a new protocol. Not implemented here: **future work, and a stronger baseline than gzip** |
+| Compression Dictionary Transport (RFC 9842, Sept 2025) | an earlier version of a resource is used as the compression dictionary for the next one (delta compression over HTTP, Brotli/Zstandard) | the closest standard alternative, implemented as the `jsonrpc-dict` baseline (December 2026): it recovers most of the delta gain (10-83x fewer bytes than JSON-RPC), but SayOnce still sends 1.8-2.6x fewer bytes, mostly because 60% of each dictionary-compressed round is HTTP/1.1 headers. See `results/stateful_baseline/` |
 | CBOR (RFC 8949), Protocol Buffers / gRPC | compact binary encodings | our ablation: binary encoding alone saves only about 15%; the 9-35x gain comes from sending the context once |
 | gzip / zstd per message | stateless compression | our `jsonrpc-gzip` baseline. Compresses each request well (5-6x on JSON schemas) but cannot exploit repetition across rounds; SayOnce still sends 28.7x fewer bytes after 50 rounds at 100 KB |
 | prompt caching | provider reuses the processed prompt prefix | reduces token cost and time-to-first-token; does not reduce bytes; complementary (section 2) |
@@ -125,9 +125,9 @@ SayOnce as implemented has **no authentication or encryption**
   timers. The time between rounds is a parameter, not a measurement. Result:
   40% less radio energy than JSON-RPC on LTE with back-to-back rounds, but
   only 4-8% with 5-15 s between rounds, because the radio tail dominates.
-* **Baselines.** All compressed baselines are stateless. A stateful
-  JSON baseline (RFC 9842 dictionary compression, or zstd with the previous
-  request as dictionary) was not implemented.
+* **Baselines.** The stateful dictionary baseline (`jsonrpc-dict`, RFC 9842
+  style) uses HTTP/1.1, whose uncompressed headers favour SayOnce per round;
+  with HTTP/2 or HTTP/3 header compression the per-round gap would shrink.
 * **Transport.** TCP only; QUIC (no head-of-line blocking across streams,
   0-RTT resumption) was not evaluated.
 * **Workloads.** Two workloads (generated text, real tool definitions of 12
