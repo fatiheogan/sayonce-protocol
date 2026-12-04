@@ -22,7 +22,7 @@ Instructor: Prof. Dr. Hasari Çelebi
 ## Final report and presentation
 
 - Report (IEEE format, 14 pages): [docs/SayOnce_Final_Report.pdf](docs/SayOnce_Final_Report.pdf)
-- Slides: [docs/SayOnce_Final_Presentation.pptx](docs/SayOnce_Final_Presentation.pptx)
+- Slides: [PDF](docs/SayOnce_Final_Presentation.pdf) · [PowerPoint, with speaker notes](docs/SayOnce_Final_Presentation.pptx)
 - Proposal: [docs/SayOnce_Project_Proposal.pdf](docs/SayOnce_Project_Proposal.pdf)
 
 ## Results at a glance

@@ -1,7 +1,7 @@
 # SayOnce Protocol Specification
 
-Version: 0.1 (draft)
-Status: working draft for implementation, will be refined as the project progresses.
+Version: 0.1
+Status: final for the CSE 476/575 term project (December 2026); this is the version implemented in `src/sayonce/` and measured in the final report.
 
 ## 1. Goals and non-goals
 
